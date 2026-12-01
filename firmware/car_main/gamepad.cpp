@@ -105,7 +105,7 @@ void onConnected(ControllerPtr ctl) {
   String name = ctl->getModelName();
 
   if (!accepting) {
-    logEvent("gamepad", "拒絕 %s（model=%d）：手機遙控中；要用手把請先在手機按「停止遙控」", name.c_str(), model);
+    logEvent("gamepad", "拒絕 %s（model=%d）：手機使用中；要用手把請先讓手機離開 WiFi 熱點", name.c_str(), model);
     ctl->disconnect();
     return;
   }
@@ -325,6 +325,7 @@ bool gamepadPresent() {
 void gamepadSetAccepting(bool accept) {
   if (accept == accepting) return;
   accepting = accept;
+  logEvent("gamepad", accept ? "重新開始搜尋手把" : "暫停搜尋手把（手機使用中）");
   if (!active) BP32.enableNewBluetoothConnections(accept);  // 有手把時本來就停止搜尋，斷線時再依 accepting 決定
 }
 

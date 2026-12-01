@@ -15,7 +15,7 @@
 | `battery.*` | 電池電壓監測 | `batteryBegin`、`batteryUpdate`、`batteryVolts`、`batteryLow`、`batteryCritical` |
 | `extras.*` | 選配車燈、喇叭 | `extrasBegin`、`extrasUpdate`、`extrasOff` |
 | `logger.*` | 事件與狀態快照 LOG：存在 Flash（LittleFS），序列埠指令 `log dump`／`log clear`／`log info`；每記一行就通知手機網頁 | `logBegin`、`logEvent`、`logSnapshot`、`logUpdate`、`logDumping`、`logSetListener` |
-| `phone.*`、`phone_page.h` | 手機遙控（D18）：WiFi 熱點、內建網頁、極簡 WebSocket、手機失聯停車、轉送即時 LOG | `phoneBegin`、`phoneUpdate`、`phoneState`、`phoneSetGamepadPresent`、`phoneControlling`、`phoneRumble`、`phoneStatusDue`、`phoneSendStatus`、`phoneStatusName`、`phoneTakeUpdateCount` |
+| `phone.*`、`phone_page.h` | 手機遙控（D18）：WiFi 熱點、內建網頁、極簡 WebSocket、手機失聯停車、轉送即時 LOG、手機連上熱點時天線改 WiFi 優先 | `phoneBegin`、`phoneUpdate`、`phoneState`、`phoneSetGamepadPresent`、`phoneControlling`、`phoneHasStation`、`phoneRumble`、`phoneStatusDue`、`phoneSendStatus`、`phoneStatusName`、`phoneTakeUpdateCount` |
 
 ## 主迴圈
 
@@ -203,7 +203,7 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 | `[assist]` | 防撞輔助開始禁止前進（含正前距離） |
 | `[auto]` | 自動避障狀態變化（CRUISE／BACKUP／TURN，含三個距離） |
 | `[battery]` | 開機後第一次出現的電池狀態（沒接電池／低電量／停車保護），以及停車鎖定 |
-| `[phone]` | WiFi 熱點開／關、手機連線／斷線、開始／停止遙控、搖桿回中、超過 300 ms 沒收到指令（失聯停車）與恢復 |
+| `[phone]` | WiFi 熱點開／關、手機連上／離開熱點、收到網頁請求、手機（WebSocket）連線／斷線、開始／停止遙控、搖桿回中、超過 300 ms 沒收到指令（失聯停車）與恢復 |
 
 快照欄位：`pad` 可以開車、`c` 遙控來源（`JL`／`JR`／`STD` 手把、`PH` 手機，`-` = 沒有）、`m` 模式、`a` 避障狀態、`T`／`S` 搖桿、`zr` 加速、`o` 左／右輪實際輸出 %、`d` 左前／正前／右前 cm、`b` 電池 V、**`hz` 遙控每秒送來幾次新資料**（手把明顯變低 = 藍牙不穩、延遲；手機正常約 20）、**`lp` 這段時間 loop 最久跑了幾 ms**（大於 30 代表有東西卡住，寫 Flash 的那一秒會比較高）、`ph` 手機狀態（同上方 `GP` 行的 `ph`）。
 
@@ -229,7 +229,7 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 沒帶手把時用手機開車，也可以只拿手機看即時 LOG。操作步驟見 `docs/operation.md`。
 
 - ESP32 開 WiFi 熱點 `PHONE_WIFI_SSID`（`manhengwuli-car`）、密碼 `PHONE_WIFI_PASSWORD`（`170170170`），最多 1 支手機連線。網頁在 `http://192.168.4.1`（80 埠，內建 `WebServer`），即時資料走 WebSocket（`PHONE_WS_PORT` 81 埠，`phone.cpp` 自己實作，只支援單一連線與 125 bytes 以內的短訊息）。
-- **和手把互斥**：手把在線（`gamepadPresent()`）就關 WiFi；手把斷線後重開熱點。手機遙控中（`phoneControlling()`）呼叫 `gamepadSetAccepting(false)`，停止搜尋、新連上的手把會被斷開。`PHONE_KEEP_WIFI_WITH_GAMEPAD = true` 時手把在線也保留 WiFi，但手機只能看 LOG。
+- **和手把互斥**：手把在線（`gamepadPresent()`）就關 WiFi；手把斷線後重開熱點。手機連在熱點上（`phoneHasStation()`，每 100 ms 查一次）或遙控中（`phoneControlling()`）時，呼叫 `gamepadSetAccepting(false)` 停止搜尋手把、新連上的手把會被斷開，並把天線改成 WiFi 優先（`esp_coex_preference_set`）；手機離開熱點後恢復。**少了這一步 iPhone 會拿不到 IP、顯示「無法加入」**（2026-12-01 實測，見 decisions.md D18）。`PHONE_KEEP_WIFI_WITH_GAMEPAD = true` 時手把在線也保留 WiFi，但手機只能看 LOG。
 - 手機的搖桿狀態也用 `GamepadState`，主程式的混控、防撞、自動避障、電池保護完全共用。
 - 送資料給手機先排進 `PHONE_TX_BUFFER_BYTES`（8 KB）的佇列，再用 `send(MSG_DONTWAIT)` 送出；佇列滿了就丟掉新的 LOG／狀態，網頁會顯示漏掉多少。手機一連上先補送最近 `PHONE_LOG_HISTORY_BYTES`（3 KB）的 LOG。
 - 改網頁直接改 `phone_page.h`（HTML／CSS／JS 都在裡面）。

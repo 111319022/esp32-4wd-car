@@ -141,10 +141,12 @@ void sendPhoneStatus(const GamepadState& gp, int leftCm, int centerCm, int right
 void loop() {
   unsigned long loopStartUs = micros();
   gamepadUpdate();
-  // 手把和手機互斥（D18）：手把在線 → 關 WiFi（或手機只能看 LOG）；手機遙控中 → 不接受手把
+  // 手把和手機互斥（D18）：手把在線 → 關 WiFi（或手機只能看 LOG）；
+  // 手機連在熱點上 → 暫停搜尋手把（藍牙搜尋會佔用天線，網頁會打不開）
   phoneSetGamepadPresent(gamepadPresent());
   phoneUpdate();
-  gamepadSetAccepting(!phoneControlling());
+  bool phoneUsingRadio = phoneControlling() || phoneHasStation();
+  gamepadSetAccepting(!phoneUsingRadio);
   sonarUpdate();
   batteryUpdate();
 

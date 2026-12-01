@@ -10,6 +10,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <errno.h>
+#include <esp_coexist.h>
 #include <lwip/sockets.h>
 
 #include "motors.h"
@@ -72,6 +73,9 @@ GamepadState state;
 unsigned long lastRumbleMs = 0;
 unsigned long lastStatusMs = 0;
 unsigned long lastViewOnlyNoticeMs = 0;
+int stationCount = 0;  // 連在熱點上的手機數（每 STATION_POLL_MS 查一次）
+unsigned long lastStationPollMs = 0;
+constexpr unsigned long STATION_POLL_MS = 100;  // 手機一連上熱點就要盡快讓出天線（DHCP 要在幾秒內完成）
 
 // ===== SHA-1 與 Base64：只用在 WebSocket 握手（RFC 6455），自己寫避免和開發板套件版本綁在一起 =====
 uint32_t rol(uint32_t v, int n) {
@@ -420,6 +424,7 @@ void acceptClient() {
 
 // ===== 網頁 =====
 void handlePage() {
+  logEvent("phone", "收到網頁請求（%s），送出網頁", http.client().remoteIP().toString().c_str());
   // 重新載入網頁時，舊網頁的遙控就斷了；送網頁會讓 loop 卡一下，所以先停車
   if (controlling) {
     releaseControl("重新載入網頁");
@@ -449,6 +454,8 @@ void wifiStart() {
 void wifiStop() {
   if (!wifiOn) return;
   dropClient("WiFi 關閉");
+  stationCount = 0;
+  esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
   http.stop();
   wsServer.end();
   WiFi.softAPdisconnect(true);
@@ -480,7 +487,10 @@ void phoneBegin() {
   snprintf(ssid, sizeof(ssid), "%s", PHONE_WIFI_SSID);
   logSetListener(&onLogLine);
   http.on("/", HTTP_GET, handlePage);
-  http.onNotFound([]() { http.send(404, "text/plain", "not found"); });
+  http.onNotFound([]() {
+    logEvent("phone", "收到不存在的網址 %s，回 404", http.uri().c_str());
+    http.send(404, "text/plain", "not found");
+  });
   wifiStart();
 }
 
@@ -518,6 +528,18 @@ void phoneUpdate() {
       stalled = true;
       logEvent("phone", "超過 %lu ms 沒收到手機指令，當作失聯、停車", PHONE_CONTROL_TIMEOUT_MS);
     }
+    // 手機連上／離開熱點（只是連 WiFi，還沒開網頁）
+    if (now - lastStationPollMs >= STATION_POLL_MS) {
+      lastStationPollMs = now;
+      int n = WiFi.softAPgetStationNum();
+      if (n != stationCount) {
+        // 天線優先權：有手機時給 WiFi（主程式同時停止搜尋手把），沒手機時恢復平衡，讓手把配對順利。
+        // 2026-12-01 實測：藍牙開著時，只停止搜尋還不夠，要再加上 WiFi 優先，iPhone 才拿得到 IP、打得開網頁
+        esp_coex_preference_set(n > 0 ? ESP_COEX_PREFER_WIFI : ESP_COEX_PREFER_BALANCE);
+        logEvent("phone", n > stationCount ? "手機連上 WiFi 熱點（%d 支）：天線改成 WiFi 優先" : "手機離開 WiFi 熱點（剩 %d 支）：天線恢復平衡", n);
+        stationCount = n;
+      }
+    }
     if (txDropped > 0 && conn == Conn::OPEN && txLen < sizeof(tx) / 2) {
       char note[80];
       snprintf(note, sizeof(note), "(手機網路太慢，漏掉 %lu bytes 的 LOG／狀態)", txDropped);
@@ -538,6 +560,10 @@ void phoneUpdate() {
   if (next.connected) next.modeTogglePressed = modePressed;
   modePressed = false;
   state = next;
+}
+
+bool phoneHasStation() {
+  return wifiOn && stationCount > 0;
 }
 
 bool phoneControlling() {
@@ -595,6 +621,9 @@ void phoneBegin() {}
 void phoneUpdate() {}
 void phoneSetGamepadPresent(bool) {}
 bool phoneControlling() {
+  return false;
+}
+bool phoneHasStation() {
   return false;
 }
 const GamepadState& phoneState() {

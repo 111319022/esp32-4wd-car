@@ -26,6 +26,10 @@ void phoneSetGamepadPresent(bool present);
 // 手機正在遙控（按了「開始遙控」）：這段期間不接受手把連線
 bool phoneControlling();
 
+// 有手機連在 WiFi 熱點上（不一定開了網頁）：這段期間暫停搜尋手把、天線改成 WiFi 優先，
+// 不然藍牙會佔用天線，iPhone 拿不到 IP、顯示「無法加入」（2026-12-01 實測，見 decisions.md D18）
+bool phoneHasStation();
+
 // 手機的搖桿狀態，格式和手把相同；connected = false 時主程式會停車
 const GamepadState& phoneState();
 

@@ -154,6 +154,7 @@
   - 網頁內建在韌體（`phone_page.h`），手機不用裝 App，iPhone、Android 都能用。即時資料走 WebSocket（81 埠），**自己寫極簡 WebSocket 伺服器**，不用另外安裝函式庫。
   - **和手把互斥**（延續 D15「一次只用一支」）：手把一連上就**關掉 WiFi**（WiFi 和藍牙共用天線，同時開會讓手把延遲變大），手機會斷線；手把斷線後重新開熱點。手機遙控中呼叫 `BP32.enableNewBluetoothConnections(false)`，不接受手把。`PHONE_KEEP_WIFI_WITH_GAMEPAD` 改成 true 時，手把在線也保留 WiFi，但手機只能看 LOG、不能開（拿來比較 WiFi 開著時手把的 `hz` 有沒有變低）。
   - 熱點最多只讓 1 支手機連。
+  - **手機一連上熱點，就停止搜尋手把、天線改成 WiFi 優先**（`esp_coex_preference_set(ESP_COEX_PREFER_WIFI)`）；手機離開熱點後恢復搜尋、天線恢復平衡。見下方「2026-12-01 實測」。
   - 送資料給手機一律用不等待的 `send(MSG_DONTWAIT)`：排隊送不出去就丟掉，網路卡住也不會卡住 loop。
 - **安全**：
   - 遙控中網頁每 50 ms 送一次搖桿值；**超過 300 ms（`PHONE_CONTROL_TIMEOUT_MS`）沒收到就停車**（手機鎖螢幕、切到別的 App、走出 WiFi 範圍、網頁卡住都會觸發）。恢復後要先放開搖桿（回中）才能再開。
@@ -164,7 +165,17 @@
 - **限制**：
   - 加了 WiFi 之後 `car_main` 佔 Flash 93%（1.23 MB／1.31 MB），剩約 80 KB。之後功能再加、放不下時，把 Partition Scheme 改成「Huge APP (3MB No OTA/1MB SPIFFS)」：Flash LOG 還能用，但換分割區會清掉車上現有的 LOG。
   - 熱點沒有網際網路，部分 Android 手機會自動改用行動網路，網頁打不開時先關掉行動數據，或在 WiFi 提示選「保持連線」。
+  - 手機連在熱點上的期間，手把連不上（已停止搜尋）；要用手把，先讓手機離開 WiFi。
   - 開機時藍牙搜尋和 WiFi 熱點同時開著，手把配對會不會變慢待實測。
+- **2026-12-01 實測（iPhone + Safari）**：第一版燒錄後，iPhone 連熱點約 11 秒就顯示「無法加入」，車上 LOG 沒有任何網頁請求。用 `firmware/tests/test_wifi` 比對：
+  | 情況 | 結果 |
+  |---|---|
+  | 官方 esp32 套件（完全沒有藍牙） | ✅ 拿到 IP、網頁打得開 |
+  | esp32_bluepad32，藍牙開著但不搜尋 | ❌ 有發 IP，iPhone 仍「無法加入」 |
+  | esp32_bluepad32，藍牙不搜尋＋天線 WiFi 優先 | ✅ 網頁打得開 |
+  | `car_main`：平常搜尋手把，手機一連上才停止搜尋＋WiFi 優先 | ✅ 連上後約 5 秒網頁打開，WebSocket 連線成功 |
+
+  結論：Bluepad32 的藍牙一直開著（開發板套件開機就啟動，沒辦法關掉），ESP32 當熱點時，天線預設的「平衡」分配會讓 WiFi 封包送不出去；只停止搜尋還不夠，要再把天線改成 WiFi 優先。
 - **捨棄**：
   - 手機 App 走藍牙（例如 Dabble）：ESP32 的藍牙已經被 Bluepad32 占用，再加一套藍牙函式庫會衝突。
   - Android 手機模擬藍牙手把：iPhone 做不到，Android 也不穩定。
