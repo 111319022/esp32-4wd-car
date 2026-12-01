@@ -40,6 +40,7 @@ unsigned long updateCount = 0;
 // 連上（歸零完成）後要等搖桿回到中間才能開，避免連線瞬間搖桿剛好被推著就暴衝
 bool waitNeutral = false;
 bool prevReady = false;
+bool accepting = true;  // false = 手機遙控中，不接受手把（D18）
 
 bool isUsable(ControllerPtr ctl) {
   return ctl && ctl->isConnected() && ctl->isGamepad();
@@ -103,6 +104,11 @@ void onConnected(ControllerPtr ctl) {
   int model = ctl->getModel();
   String name = ctl->getModelName();
 
+  if (!accepting) {
+    logEvent("gamepad", "拒絕 %s（model=%d）：手機遙控中；要用手把請先在手機按「停止遙控」", name.c_str(), model);
+    ctl->disconnect();
+    return;
+  }
   if (active) {
     logEvent("gamepad", "拒絕 %s（model=%d）：一次只能用一支手把；要換手把請先關掉目前這支", name.c_str(), model);
     ctl->disconnect();
@@ -138,7 +144,7 @@ void onConnected(ControllerPtr ctl) {
 void onDisconnected(ControllerPtr ctl) {
   if (ctl != active) return;  // 被拒絕的那支斷線，不用處理
   active = nullptr;
-  BP32.enableNewBluetoothConnections(true);
+  BP32.enableNewBluetoothConnections(accepting);
   logEvent("gamepad", "%s 斷線，停車；重新開始搜尋手把", SLOT_NAMES[activeSlot]);
 }
 
@@ -310,6 +316,16 @@ void gamepadUpdate() {
 
 const GamepadState& gamepadState() {
   return state;
+}
+
+bool gamepadPresent() {
+  return isUsable(active);
+}
+
+void gamepadSetAccepting(bool accept) {
+  if (accept == accepting) return;
+  accepting = accept;
+  if (!active) BP32.enableNewBluetoothConnections(accept);  // 有手把時本來就停止搜尋，斷線時再依 accepting 決定
 }
 
 GamepadSlotStatus gamepadSlotStatus(GamepadSlotId slotId) {

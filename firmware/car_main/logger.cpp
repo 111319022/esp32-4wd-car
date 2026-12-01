@@ -17,6 +17,9 @@ constexpr size_t MSG_MAX = 200;  // 單筆訊息最多幾個字元（超過會�
 
 bool dumping = false;
 unsigned long bootId = 0;
+LogListener listener = nullptr;
+
+void record(char kind, const char* text);  // 定義在下面：組成一行、通知手機、存進 RAM 暫存
 
 char cmd[40];
 size_t cmdLen = 0;
@@ -65,16 +68,9 @@ DumpStage dumpStage = DumpStage::WAIT_STOP;
 File dumpFile;
 size_t dumpSent = 0;
 
-void appendLine(char kind, const char* text) {
+// 把一行（含結尾換行）放進 RAM 暫存
+void appendLine(const char* line, size_t n) {
   if (!ram) return;
-  char line[MSG_MAX + 64];
-  unsigned long ms = millis();
-  int n = snprintf(line, sizeof(line), "#%lu %lu.%03lu %c %s\n", bootId, ms / 1000, ms % 1000, kind, text);
-  if (n <= 0) return;
-  if ((size_t)n >= sizeof(line)) {
-    n = sizeof(line) - 1;
-    line[n - 1] = '\n';
-  }
   if (ramLen + n > ramCap) {
     droppedBytes += n;  // 暫存滿了（一直沒停車又寫不進 Flash）：丟掉，之後記一筆丟了多少
     return;
@@ -127,7 +123,7 @@ void flushChunk(size_t maxBytes) {
     char note[80];
     snprintf(note, sizeof(note), "[log] RAM 暫存滿了，丟掉 %lu bytes（行駛太久沒停車）", droppedBytes);
     droppedBytes = 0;
-    appendLine('E', note);
+    record('E', note);
     eventPending = true;
   }
 }
@@ -213,6 +209,21 @@ void printInfo() {
 
 #endif  // FEATURE_FLASH_LOG
 
+// 組成「#開機次數 秒數 種類 內容」一行：通知手機網頁，並存進 RAM 暫存（之後寫 Flash）
+void record(char kind, const char* text) {
+  char line[MSG_MAX + 64];
+  unsigned long ms = millis();
+  int n = snprintf(line, sizeof(line), "#%lu %lu.%03lu %c %s", bootId, ms / 1000, ms % 1000, kind, text);
+  if (n <= 0) return;
+  if ((size_t)n > sizeof(line) - 2) n = sizeof(line) - 2;  // 太長就截斷，留位置給換行
+  line[n] = '\0';
+  if (listener) listener(line);
+#if FEATURE_FLASH_LOG
+  line[n] = '\n';
+  appendLine(line, n + 1);
+#endif
+}
+
 void handleCommand(char* line) {
   // 去掉前後空白、轉小寫
   while (*line == ' ') line++;
@@ -288,24 +299,24 @@ void logEvent(const char* tag, const char* fmt, ...) {
   va_end(ap);
   if (!dumping) Serial.printf("[%s] %s\n", tag, msg);
 #if FEATURE_FLASH_LOG
-  char text[MSG_MAX + 24];
-  snprintf(text, sizeof(text), "[%s] %s", tag, msg);
-  appendLine('E', text);
   eventPending = true;
 #endif
+  char text[MSG_MAX + 24];
+  snprintf(text, sizeof(text), "[%s] %s", tag, msg);
+  record('E', text);
 }
 
 void logSnapshot(const char* fmt, ...) {
-#if FEATURE_FLASH_LOG
   char msg[MSG_MAX];
   va_list ap;
   va_start(ap, fmt);
   vsnprintf(msg, sizeof(msg), fmt, ap);
   va_end(ap);
-  appendLine('S', msg);
-#else
-  (void)fmt;
-#endif
+  record('S', msg);
+}
+
+void logSetListener(LogListener fn) {
+  listener = fn;
 }
 
 void logUpdate(bool vehicleStopped) {

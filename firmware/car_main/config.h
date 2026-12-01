@@ -12,6 +12,7 @@
 #define DEBUG_SERIAL 1             // 每 200 ms 在序列埠印出狀態（給人看）
 #define DEBUG_STREAM 1             // 每 DEBUG_STREAM_MS 印一行「GP ...」給 tools/gamepad_monitor.html 讀
 #define FEATURE_FLASH_LOG 1        // 把事件與狀態快照存到 ESP32 的 Flash，事後插 USB 用監看網頁下載（見 logger.h）
+#define FEATURE_PHONE 1            // 手機遙控：開 WiFi 熱點，手機瀏覽器當搖桿並即時看 LOG（見 phone.h、decisions.md D18）
 
 // ===== 腳位：L298N 馬達驅動 =====
 // 左側兩顆馬達並聯接 A 通道（OUT1/OUT2），右側兩顆並聯接 B 通道（OUT3/OUT4）
@@ -124,3 +125,23 @@ constexpr unsigned long LOG_SNAPSHOT_DRIVE_MS = 1000; // 手把可以開車時�
 constexpr unsigned long LOG_SNAPSHOT_IDLE_MS = 10000; // 沒有手把（車子不能開）時的快照間隔
 constexpr size_t LOG_FORCE_FLUSH_BYTES = 14336;     // 行駛中暫存超過這麼多也要寫入（會短暫卡住，一次最多寫 LOG_FLUSH_CHUNK_BYTES）
 constexpr size_t LOG_FLUSH_CHUNK_BYTES = 1024;
+
+// ===== 手機遙控（FEATURE_PHONE，見 phone.h）=====
+// WiFi 熱點名稱與密碼（2026-12-01 組員指定；密碼至少 8 個字元）
+#define PHONE_WIFI_SSID "manhengwuli-car"
+#define PHONE_WIFI_PASSWORD "170170170"
+constexpr int PHONE_WIFI_CHANNEL = 1;
+constexpr int PHONE_WS_PORT = 81;  // 網頁在 80 埠，即時資料（WebSocket）在這個埠
+// 手機遙控中每 PHONE_CONTROL_INTERVAL_MS 送一次搖桿值；超過 PHONE_CONTROL_TIMEOUT_MS 沒收到就停車
+// （手機鎖螢幕、切到別的 App、走出 WiFi 範圍都會觸發）
+constexpr unsigned long PHONE_CONTROL_INTERVAL_MS = 50;
+constexpr unsigned long PHONE_CONTROL_TIMEOUT_MS = 300;
+// 手機超過這麼久完全沒送任何訊息（網頁沒在遙控時每秒也會送一次心跳）就斷開連線，
+// 讓手把可以重新連線
+constexpr unsigned long PHONE_CLIENT_TIMEOUT_MS = 5000;
+constexpr unsigned long PHONE_STATUS_MS = 200;  // 送車子狀態（距離、速度、電池）給手機的間隔
+// 手把在線時要不要保留 WiFi（手機只能看 LOG、不能開）。WiFi 和藍牙共用天線，開著可能讓手把延遲變大，
+// 所以預設 false：手把一連上就關 WiFi。想比較延遲時改成 true，看 LOG 的 hz 有沒有變低
+constexpr bool PHONE_KEEP_WIFI_WITH_GAMEPAD = false;
+constexpr size_t PHONE_LOG_HISTORY_BYTES = 3072;  // 手機一連上就先補送最近這麼多 LOG
+constexpr size_t PHONE_TX_BUFFER_BYTES = 8192;    // 送給手機的資料先排在這裡；滿了就丟掉新的 LOG（不會卡住 loop）

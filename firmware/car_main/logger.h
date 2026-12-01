@@ -29,3 +29,8 @@ void logUpdate(bool vehicleStopped);
 
 // 正在把 LOG 送到電腦：主程式要停車，並暫停其他序列埠輸出（不然會混進 LOG 裡）
 bool logDumping();
+
+// 每記一行（事件或快照）就呼叫一次，給手機網頁即時顯示（phone.cpp 註冊）
+// line 的格式和 Flash LOG 相同，不含換行；不論 FEATURE_FLASH_LOG 有沒有開都會通知
+typedef void (*LogListener)(const char* line);
+void logSetListener(LogListener fn);

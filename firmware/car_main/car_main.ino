@@ -4,7 +4,8 @@
 // 開發環境：Arduino IDE + esp32_bluepad32 開發板套件，開發板選 esp32_bluepad32 底下的「ESP32 Dev Module」
 // 安裝方式見 docs/setup.md；腳位與參數都在 config.h
 //
-// 每圈 loop 依序做：讀手把 → 量一顆超音波 → 讀電池 → 依模式算左右輪速度 → 輸出到 L298N → 記 LOG
+// 每圈 loop 依序做：讀手把／手機 → 量一顆超音波 → 讀電池 → 依模式算左右輪速度 → 輸出到 L298N → 記 LOG
+// 遙控來源：手把（Bluepad32）或手機（WiFi 熱點網頁，phone.*），兩者互斥（見 docs/decisions.md D18）
 
 #include "autopilot.h"
 #include "battery.h"
@@ -13,6 +14,7 @@
 #include "gamepad.h"
 #include "logger.h"
 #include "motors.h"
+#include "phone.h"
 #include "sonar.h"
 
 enum class DriveMode { MANUAL, AUTO };
@@ -40,8 +42,29 @@ void setup() {
   batteryBegin();
   extrasBegin();
   gamepadBegin();
+  phoneBegin();  // 開 WiFi 熱點（FEATURE_PHONE）
 
   Serial.println("等待手把連線（一次只用一支）：Joy-Con 按住側邊同步鍵，或一支 Switch Pro／Xbox／PS 手把進入配對...");
+#if FEATURE_PHONE
+  Serial.println("或用手機：連 WiFi「" PHONE_WIFI_SSID "」（密碼 " PHONE_WIFI_PASSWORD "），瀏覽器開 http://192.168.4.1");
+#endif
+}
+
+// 目前的遙控來源：手把在線就用手把，否則用手機（兩者互斥，D18）
+const GamepadState& currentInput() {
+  return gamepadPresent() ? gamepadState() : phoneState();
+}
+
+// 遙控來源簡稱（給 LOG 用）："JL"、"JR"、"STD"、"PH"（手機），都沒有是 "-"
+const char* inputName() {
+  if (gamepadPresent()) return gamepadShortName();
+  return phoneControlling() ? "PH" : "-";
+}
+
+// 震動提醒：手把和手機都通知（各自有冷卻時間；沒在用的那邊會自己忽略）
+void rumble(int durationMs) {
+  gamepadRumble(durationMs);
+  phoneRumble(durationMs);
 }
 
 // 手動模式：搖桿 → 左右輪速度（%），含防撞輔助
@@ -56,9 +79,9 @@ void manualDrive(const GamepadState& gp, int leftCm, int centerCm, int rightCm, 
   prevAssistBlock = assistBlock;
   if (assistBlock) {
     throttle = 0;
-    gamepadRumble(RUMBLE_WARN_MS);
+    rumble(RUMBLE_WARN_MS);
   } else if (min(leftCm, rightCm) < ASSIST_WARN_SIDE_CM) {
-    gamepadRumble(RUMBLE_WARN_MS);  // 側邊只提醒，不干預
+    rumble(RUMBLE_WARN_MS);  // 側邊只提醒，不干預
   }
 
   // 坦克式混控：左輪 = T + S，右輪 = T − S
@@ -88,22 +111,44 @@ void logSnapshotIfDue(const GamepadState& gp, int leftCm, int centerCm, int righ
   unsigned long elapsed = now - lastSnapshotMs;
   if (elapsed < interval) return;
   lastSnapshotMs = now;
-  // hz = 手把每秒送來幾次新資料（太低代表藍牙不穩）；lp = 這段時間內 loop 最久跑了幾 ms
-  unsigned long hz = gamepadTakeUpdateCount() * 1000 / max(elapsed, 1UL);
-  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu", gp.connected,
-              gamepadShortName(), mode == DriveMode::AUTO ? "AUTO" : "MAN", autopilotStateName(), gp.throttle,
-              gp.steer, gp.boost, leftPct, rightPct, leftCm, centerCm, rightCm, batteryVolts(), hz,
-              maxLoopUs / 1000);
+  // hz = 遙控每秒送來幾次新資料（手把太低代表藍牙不穩；手機約 20 次）；lp = 這段時間內 loop 最久跑了幾 ms
+  // ph = 手機狀態（off／wifi／view／wait／lost／ok，見 phone.h）
+  unsigned long padCount = gamepadTakeUpdateCount();
+  unsigned long phoneCount = phoneTakeUpdateCount();
+  unsigned long hz = (gamepadPresent() ? padCount : phoneCount) * 1000 / max(elapsed, 1UL);
+  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu ph=%s", gp.connected,
+              inputName(), mode == DriveMode::AUTO ? "AUTO" : "MAN", autopilotStateName(), gp.throttle, gp.steer,
+              gp.boost, leftPct, rightPct, leftCm, centerCm, rightCm, batteryVolts(), hz, maxLoopUs / 1000,
+              phoneStatusName());
   maxLoopUs = 0;
+}
+
+// 每 PHONE_STATUS_MS 送一次車子狀態給手機網頁（JSON）
+void sendPhoneStatus(const GamepadState& gp, int leftCm, int centerCm, int rightCm, int cmdLeftPct, int cmdRightPct,
+                     int leftPct, int rightPct) {
+  if (!phoneStatusDue()) return;
+  char json[360];
+  snprintf(json, sizeof(json),
+           "{\"src\":\"%s\",\"pad\":%d,\"ph\":\"%s\",\"go\":%d,\"mode\":\"%s\",\"auto\":\"%s\",\"T\":%d,\"S\":%d,"
+           "\"bo\":%d,\"dl\":%d,\"dc\":%d,\"dr\":%d,\"cl\":%d,\"cr\":%d,\"ol\":%d,\"or\":%d,\"bat\":%.2f,"
+           "\"low\":%d,\"crit\":%d,\"as\":%d}",
+           inputName(), gamepadPresent(), phoneStatusName(), gp.connected, mode == DriveMode::AUTO ? "AUTO" : "MAN",
+           autopilotStateName(), gp.throttle, gp.steer, gp.boost, leftCm, centerCm, rightCm, cmdLeftPct, cmdRightPct,
+           leftPct, rightPct, batteryVolts(), batteryLow(), batteryCritical(), prevAssistBlock);
+  phoneSendStatus(json);
 }
 
 void loop() {
   unsigned long loopStartUs = micros();
   gamepadUpdate();
+  // 手把和手機互斥（D18）：手把在線 → 關 WiFi（或手機只能看 LOG）；手機遙控中 → 不接受手把
+  phoneSetGamepadPresent(gamepadPresent());
+  phoneUpdate();
+  gamepadSetAccepting(!phoneControlling());
   sonarUpdate();
   batteryUpdate();
 
-  const GamepadState& gp = gamepadState();
+  const GamepadState& gp = currentInput();
   int leftCm = sonarCm(SONAR_LEFT);
   int centerCm = sonarCm(SONAR_CENTER);
   int rightCm = sonarCm(SONAR_RIGHT);
@@ -113,8 +158,9 @@ void loop() {
   int cmdRightPct = 0;
 
   if (!gp.connected || logDumping()) {
-    // 斷線保護：沒有手把就一律停車，回到手動模式（把 LOG 送到電腦的期間也停車）
-    if (mode == DriveMode::AUTO) logEvent("mode", "手動（手把斷線或正在送 LOG）");
+    // 斷線保護：手把、手機都不能開（斷線、失聯、還沒回中）就一律停車，回到手動模式
+    // （把 LOG 送到電腦的期間也停車）
+    if (mode == DriveMode::AUTO) logEvent("mode", "手動（遙控斷線或正在送 LOG）");
     mode = DriveMode::MANUAL;
     prevAssistBlock = false;
     motorsStop();
@@ -143,9 +189,9 @@ void loop() {
     if (batteryCritical()) {
       // LG MJ1 沒有保護板，電壓太低一定要停車，避免電池過度放電
       leftPct = rightPct = 0;
-      gamepadRumble(RUMBLE_WARN_MS);
+      rumble(RUMBLE_WARN_MS);
     } else if (batteryLow()) {
-      gamepadRumble(RUMBLE_WARN_MS);
+      rumble(RUMBLE_WARN_MS);
     }
 
     motorsSetPercent(leftPct, rightPct);
@@ -154,6 +200,7 @@ void loop() {
 
   logBatteryNotice();
   logSnapshotIfDue(gp, leftCm, centerCm, rightCm, leftPct, rightPct);
+  sendPhoneStatus(gp, leftCm, centerCm, rightCm, cmdLeftPct, cmdRightPct, leftPct, rightPct);
 
   unsigned long now = millis();
   bool quiet = logDumping();  // 送 LOG 的期間不印其他東西，不然會混進下載的 LOG
@@ -161,8 +208,8 @@ void loop() {
   if (!quiet && now - lastDebugMs >= DEBUG_SERIAL_MS) {
     lastDebugMs = now;
     // T／S 是歸零、死區之後的搖桿值（-512～512），只插 USB 時電池保護會讓 out 一直是 0，看 T／S 就好
-    Serial.printf("pad=%d mode=%s auto=%s | T=%4d S=%4d%s | L=%3d C=%3d R=%3d cm | out L=%4d R=%4d %% | bat=%.2fV\n",
-                  gp.connected, mode == DriveMode::AUTO ? "AUTO" : "MAN", autopilotStateName(), gp.throttle,
+    Serial.printf("pad=%d(%s) mode=%s auto=%s | T=%4d S=%4d%s | L=%3d C=%3d R=%3d cm | out L=%4d R=%4d %% | bat=%.2fV\n",
+                  gp.connected, inputName(), mode == DriveMode::AUTO ? "AUTO" : "MAN", autopilotStateName(), gp.throttle,
                   gp.steer, gp.boost ? " ZR" : "", leftCm, centerCm, rightCm, leftPct, rightPct, batteryVolts());
   }
 #endif
@@ -172,11 +219,12 @@ void loop() {
   if (!quiet && now - lastStreamMs >= DEBUG_STREAM_MS) {
     lastStreamMs = now;
     Serial.printf("GP pad=%d jl=%d jr=%d pro=%d mode=%s auto=%s T=%d S=%d zr=%d a=%d b=%d plus=%d "
-                  "cl=%d cr=%d ol=%d or=%d dl=%d dc=%d dr=%d bat=%.2f low=%d crit=%d\n",
+                  "cl=%d cr=%d ol=%d or=%d dl=%d dc=%d dr=%d bat=%.2f low=%d crit=%d ph=%s\n",
                   gp.connected, gamepadSlotStatus(PAD_SLOT_LEFT), gamepadSlotStatus(PAD_SLOT_RIGHT),
                   gamepadSlotStatus(PAD_SLOT_PRO), mode == DriveMode::AUTO ? "AUTO" : "MAN", autopilotStateName(),
                   gp.throttle, gp.steer, gp.boost, gp.hornHeld, gp.lightHeld, gp.plusHeld, cmdLeftPct, cmdRightPct,
-                  leftPct, rightPct, leftCm, centerCm, rightCm, batteryVolts(), batteryLow(), batteryCritical());
+                  leftPct, rightPct, leftCm, centerCm, rightCm, batteryVolts(), batteryLow(), batteryCritical(),
+                  phoneStatusName());
   }
 #endif
 

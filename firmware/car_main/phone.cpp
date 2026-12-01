@@ -1,0 +1,615 @@
+#include "phone.h"
+
+#include <Arduino.h>
+
+#include "config.h"
+#include "logger.h"
+
+#if FEATURE_PHONE
+
+#include <WebServer.h>
+#include <WiFi.h>
+#include <errno.h>
+#include <lwip/sockets.h>
+
+#include "motors.h"
+#include "phone_page.h"
+
+// 網頁（80 埠）用內建的 WebServer；即時資料用自己寫的極簡 WebSocket 伺服器（PHONE_WS_PORT），
+// 不用另外安裝函式庫。WebSocket 只支援一個連線、單一訊框、每則訊息不超過 125 bytes（我們的訊息都很短）。
+//
+// 手機 → 車（文字訊息）：
+//   c <油門> <轉向> <加速>   遙控中每 PHONE_CONTROL_INTERVAL_MS 一次，油門／轉向 -512～512，加速 0／1
+//   m                        切換模式（手動／自動避障）
+//   x                        停止遙控
+//   p                        心跳（沒在遙控時每秒一次）
+// 車 → 手機：
+//   k <JSON>   連上時送一次設定（防撞距離、送指令間隔等）
+//   l <一行>   LOG（事件 E 與狀態快照 S，格式和 Flash LOG 相同）
+//   s <JSON>   車子狀態，每 PHONE_STATUS_MS 一次
+//   v <ms>     震動
+//   i <訊息>   提示訊息（例如「手把使用中，手機只能看 LOG」）
+
+namespace {
+
+enum class Conn { NONE, HANDSHAKE, OPEN };
+
+char ssid[32];
+bool wifiOn = false;
+bool padPresent = false;
+bool viewOnly = false;  // 手把在線且保留 WiFi：手機只能看 LOG
+
+WebServer http(80);
+WiFiServer wsServer(PHONE_WS_PORT);
+WiFiClient client;
+Conn conn = Conn::NONE;
+unsigned long connSinceMs = 0;
+unsigned long lastRxMs = 0;
+
+constexpr size_t RX_CAP = 1024;           // 夠放 WebSocket 握手的 HTTP 標頭
+constexpr size_t MAX_PAYLOAD = 125;       // 手機送來的單則訊息上限
+constexpr unsigned long HANDSHAKE_TIMEOUT_MS = 2000;
+uint8_t rx[RX_CAP];
+size_t rxLen = 0;
+uint8_t tx[PHONE_TX_BUFFER_BYTES];
+size_t txLen = 0;
+unsigned long txDropped = 0;
+char history[PHONE_LOG_HISTORY_BYTES];  // 最近的 LOG（每行以 '\n' 結尾），手機一連上就補送
+size_t historyLen = 0;
+
+// 遙控狀態
+bool controlling = false;
+bool waitNeutral = false;  // 開始遙控或失聯恢復後，要先收到搖桿回中才能開
+bool stalled = false;      // 遙控中超過 PHONE_CONTROL_TIMEOUT_MS 沒收到搖桿值
+unsigned long lastCtrlMs = 0;
+unsigned long ctrlCount = 0;
+int cmdThrottle = 0;
+int cmdSteer = 0;
+bool cmdBoost = false;
+bool modePressed = false;
+GamepadState state;
+
+unsigned long lastRumbleMs = 0;
+unsigned long lastStatusMs = 0;
+unsigned long lastViewOnlyNoticeMs = 0;
+
+// ===== SHA-1 與 Base64：只用在 WebSocket 握手（RFC 6455），自己寫避免和開發板套件版本綁在一起 =====
+uint32_t rol(uint32_t v, int n) {
+  return (v << n) | (v >> (32 - n));
+}
+
+void sha1(const uint8_t* data, size_t len, uint8_t out[20]) {
+  uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+  uint64_t bitLen = (uint64_t)len * 8;
+  size_t total = ((len + 8) / 64 + 1) * 64;  // 補位後的總長度：資料 + 0x80 + 0 + 8 bytes 長度
+  for (size_t off = 0; off < total; off += 64) {
+    uint8_t block[64];
+    for (size_t i = 0; i < 64; i++) {
+      size_t p = off + i;
+      if (p < len) {
+        block[i] = data[p];
+      } else if (p == len) {
+        block[i] = 0x80;
+      } else if (p >= total - 8) {
+        block[i] = (uint8_t)(bitLen >> (8 * (total - 1 - p)));
+      } else {
+        block[i] = 0;
+      }
+    }
+    uint32_t w[80];
+    for (int i = 0; i < 16; i++) {
+      w[i] = (uint32_t)block[4 * i] << 24 | (uint32_t)block[4 * i + 1] << 16 | (uint32_t)block[4 * i + 2] << 8 |
+             block[4 * i + 3];
+    }
+    for (int i = 16; i < 80; i++) w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 80; i++) {
+      uint32_t f, k;
+      if (i < 20) {
+        f = (b & c) | (~b & d);
+        k = 0x5A827999;
+      } else if (i < 40) {
+        f = b ^ c ^ d;
+        k = 0x6ED9EBA1;
+      } else if (i < 60) {
+        f = (b & c) | (b & d) | (c & d);
+        k = 0x8F1BBCDC;
+      } else {
+        f = b ^ c ^ d;
+        k = 0xCA62C1D6;
+      }
+      uint32_t t = rol(a, 5) + f + e + k + w[i];
+      e = d;
+      d = c;
+      c = rol(b, 30);
+      b = a;
+      a = t;
+    }
+    h[0] += a;
+    h[1] += b;
+    h[2] += c;
+    h[3] += d;
+    h[4] += e;
+  }
+  for (int i = 0; i < 5; i++) {
+    out[4 * i] = h[i] >> 24;
+    out[4 * i + 1] = h[i] >> 16;
+    out[4 * i + 2] = h[i] >> 8;
+    out[4 * i + 3] = h[i];
+  }
+}
+
+void base64(const uint8_t* data, size_t len, char* out) {
+  static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  size_t o = 0;
+  for (size_t i = 0; i < len; i += 3) {
+    uint32_t v = (uint32_t)data[i] << 16;
+    if (i + 1 < len) v |= (uint32_t)data[i + 1] << 8;
+    if (i + 2 < len) v |= data[i + 2];
+    out[o++] = T[(v >> 18) & 63];
+    out[o++] = T[(v >> 12) & 63];
+    out[o++] = i + 1 < len ? T[(v >> 6) & 63] : '=';
+    out[o++] = i + 2 < len ? T[v & 63] : '=';
+  }
+  out[o] = '\0';
+}
+
+// ===== 傳送：先排進 tx，再用不等待的 send() 慢慢送，網路卡住也不會卡住 loop =====
+bool queueRaw(const void* data, size_t len) {
+  if (txLen + len > sizeof(tx)) {
+    txDropped += len;
+    return false;
+  }
+  memcpy(tx + txLen, data, len);
+  txLen += len;
+  return true;
+}
+
+// 排一個文字訊框（伺服器送出的訊框不加遮罩）
+bool queueText(const char* text, size_t len) {
+  if (conn != Conn::OPEN) return false;
+  uint8_t hdr[4];
+  size_t hdrLen;
+  hdr[0] = 0x81;  // FIN + 文字
+  if (len <= 125) {
+    hdr[1] = len;
+    hdrLen = 2;
+  } else {
+    hdr[1] = 126;
+    hdr[2] = len >> 8;
+    hdr[3] = len & 0xFF;
+    hdrLen = 4;
+  }
+  if (txLen + hdrLen + len > sizeof(tx)) {
+    txDropped += hdrLen + len;
+    return false;
+  }
+  queueRaw(hdr, hdrLen);
+  queueRaw(text, len);
+  return true;
+}
+
+bool queueText(const char* text) {
+  return queueText(text, strlen(text));
+}
+
+// 送「<類型> <內容>」
+bool queueMessage(char type, const char* body) {
+  char buf[MAX_PAYLOAD + 300];
+  int n = snprintf(buf, sizeof(buf), "%c %s", type, body);
+  if (n <= 0) return false;
+  return queueText(buf, min((size_t)n, sizeof(buf) - 1));
+}
+
+// ===== 遙控 =====
+void releaseControl(const char* why) {
+  if (!controlling) return;
+  controlling = false;
+  waitNeutral = false;
+  stalled = false;
+  cmdThrottle = cmdSteer = 0;
+  cmdBoost = false;
+  logEvent("phone", "手機停止遙控（%s）；重新接受手把連線", why);
+}
+
+void dropClient(const char* why) {
+  if (conn == Conn::NONE) return;
+  bool wasOpen = conn == Conn::OPEN;
+  client.stop();
+  conn = Conn::NONE;
+  rxLen = 0;
+  txLen = 0;
+  releaseControl(why);
+  if (wasOpen) logEvent("phone", "手機斷線（%s）", why);
+}
+
+void onControl(int throttle, int steer, bool boost) {
+  unsigned long now = millis();
+  if (viewOnly) {
+    if (now - lastViewOnlyNoticeMs > 2000) {
+      lastViewOnlyNoticeMs = now;
+      queueMessage('i', "手把使用中，手機只能看 LOG，不能開車");
+    }
+    return;
+  }
+  ctrlCount++;
+  lastCtrlMs = now;
+  cmdThrottle = constrain(throttle, -512, 512);
+  cmdSteer = constrain(steer, -512, 512);
+  cmdBoost = boost;
+  if (!controlling) {
+    controlling = true;
+    waitNeutral = true;
+    stalled = false;
+    logEvent("phone", "手機開始遙控：停止搜尋手把；搖桿放開（回中）後就能開車");
+  }
+  if (stalled) {
+    stalled = false;
+    waitNeutral = true;
+    logEvent("phone", "手機恢復送指令；搖桿放開（回中）後才能繼續開");
+  }
+  if (waitNeutral && cmdThrottle == 0 && cmdSteer == 0) {
+    waitNeutral = false;
+    logEvent("phone", "手機搖桿已回中，可以開車");
+  }
+}
+
+void onMessage(char* msg, size_t len) {
+  msg[len] = '\0';
+  lastRxMs = millis();
+  switch (msg[0]) {
+    case 'c': {
+      int t = 0, s = 0, b = 0;
+      if (sscanf(msg + 1, "%d %d %d", &t, &s, &b) == 3) onControl(t, s, b != 0);
+      break;
+    }
+    case 'm':
+      if (controlling && !stalled && !waitNeutral) modePressed = true;
+      break;
+    case 'x':
+      releaseControl("手機按了停止");
+      break;
+    default:  // 'p' 心跳：只更新 lastRxMs
+      break;
+  }
+}
+
+// ===== WebSocket 握手 =====
+void sendHello() {
+  char buf[200];
+  snprintf(buf, sizeof(buf), "{\"stop\":%d,\"side\":%d,\"iv\":%lu,\"to\":%lu,\"ssid\":\"%s\"}", ASSIST_STOP_CM,
+           ASSIST_WARN_SIDE_CM, PHONE_CONTROL_INTERVAL_MS, PHONE_CONTROL_TIMEOUT_MS, ssid);
+  queueMessage('k', buf);
+  // 補送最近的 LOG
+  size_t start = 0;
+  for (size_t i = 0; i < historyLen; i++) {
+    if (history[i] != '\n') continue;
+    char line[MAX_PAYLOAD + 300];
+    size_t n = min(i - start, sizeof(line) - 1);
+    memcpy(line, history + start, n);
+    line[n] = '\0';
+    queueMessage('l', line);
+    start = i + 1;
+  }
+}
+
+void handleHandshake() {
+  rx[min(rxLen, RX_CAP - 1)] = '\0';
+  char* end = strstr(reinterpret_cast<char*>(rx), "\r\n\r\n");
+  if (!end) {
+    if (rxLen >= RX_CAP - 1) dropClient("握手資料太長");
+    return;
+  }
+  *end = '\0';
+  char* key = nullptr;
+  for (char* line = reinterpret_cast<char*>(rx); line && *line;) {
+    char* next = strstr(line, "\r\n");
+    if (next) *next = '\0';
+    if (strncasecmp(line, "Sec-WebSocket-Key:", 18) == 0) {
+      key = line + 18;
+      while (*key == ' ') key++;
+    }
+    line = next ? next + 2 : nullptr;
+  }
+  if (!key || strlen(key) > 40) {
+    dropClient("不是 WebSocket 連線");
+    return;
+  }
+  char joined[80];
+  snprintf(joined, sizeof(joined), "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", key);
+  uint8_t digest[20];
+  sha1(reinterpret_cast<const uint8_t*>(joined), strlen(joined), digest);
+  char accept[32];
+  base64(digest, sizeof(digest), accept);
+
+  char resp[200];
+  int n = snprintf(resp, sizeof(resp),
+                   "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                   "Sec-WebSocket-Accept: %s\r\n\r\n",
+                   accept);
+  rxLen = 0;
+  txLen = 0;
+  queueRaw(resp, n);
+  conn = Conn::OPEN;
+  lastRxMs = millis();
+  logEvent("phone", "手機已連線（%s）：可以看即時 LOG；按「開始遙控」才會開車", client.remoteIP().toString().c_str());
+  sendHello();
+}
+
+// ===== WebSocket 訊框（手機送來的一定有遮罩）=====
+void parseFrames() {
+  while (conn == Conn::OPEN && rxLen >= 2) {
+    uint8_t opcode = rx[0] & 0x0F;
+    bool masked = rx[1] & 0x80;
+    size_t len = rx[1] & 0x7F;
+    size_t hdr = 2;
+    if (len == 126) {
+      if (rxLen < 4) return;
+      len = (size_t)rx[2] << 8 | rx[3];
+      hdr = 4;
+    } else if (len == 127) {
+      dropClient("訊息太長");
+      return;
+    }
+    if (!masked || len > MAX_PAYLOAD) {
+      dropClient("訊息格式錯誤");
+      return;
+    }
+    hdr += 4;
+    if (rxLen < hdr + len) return;  // 還沒收完，下一圈再看
+    uint8_t* mask = rx + hdr - 4;
+    uint8_t* payload = rx + hdr;
+    for (size_t i = 0; i < len; i++) payload[i] ^= mask[i & 3];
+
+    if (opcode == 0x8) {
+      dropClient("手機關閉連線");
+      return;
+    }
+    if (opcode == 0x9) {  // ping → 回 pong
+      uint8_t pong[2 + MAX_PAYLOAD] = {0x8A, (uint8_t)len};
+      memcpy(pong + 2, payload, len);
+      queueRaw(pong, 2 + len);
+      lastRxMs = millis();
+    } else if (opcode == 0x1 && len > 0) {
+      char msg[MAX_PAYLOAD + 1];
+      memcpy(msg, payload, len);
+      onMessage(msg, len);
+    }
+    size_t used = hdr + len;
+    memmove(rx, rx + used, rxLen - used);
+    rxLen -= used;
+  }
+}
+
+// ===== 收發 =====
+void pollRx() {
+  if (conn == Conn::NONE) return;
+  if (rxLen >= RX_CAP - 1) return;
+  int n = lwip_recv(client.fd(), rx + rxLen, RX_CAP - 1 - rxLen, MSG_DONTWAIT);
+  if (n > 0) {
+    rxLen += n;
+  } else if (n == 0) {
+    dropClient("手機關閉連線");
+  } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+    dropClient("連線錯誤");
+  }
+}
+
+void pumpTx() {
+  if (conn == Conn::NONE || txLen == 0) return;
+  int n = lwip_send(client.fd(), tx, txLen, MSG_DONTWAIT);
+  if (n > 0) {
+    memmove(tx, tx + n, txLen - n);
+    txLen -= n;
+  } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+    dropClient("連線錯誤");
+  }
+}
+
+void acceptClient() {
+  WiFiClient incoming = wsServer.available();
+  if (!incoming) return;
+  if (conn != Conn::NONE) dropClient("有新的連線取代");
+  client = incoming;
+  client.setNoDelay(true);
+  conn = Conn::HANDSHAKE;
+  connSinceMs = millis();
+  rxLen = 0;
+  txLen = 0;
+}
+
+// ===== 網頁 =====
+void handlePage() {
+  // 重新載入網頁時，舊網頁的遙控就斷了；送網頁會讓 loop 卡一下，所以先停車
+  if (controlling) {
+    releaseControl("重新載入網頁");
+    motorsStop();
+  }
+  http.sendHeader("Cache-Control", "no-store");
+  http.send_P(200, "text/html; charset=utf-8", PHONE_PAGE_HTML);
+}
+
+void wifiStart() {
+  if (wifiOn) return;
+  WiFi.mode(WIFI_AP);
+  // 最後一個參數：最多只讓一支手機連上熱點
+  bool ok = WiFi.softAP(ssid, PHONE_WIFI_PASSWORD, PHONE_WIFI_CHANNEL, 0, 1);
+  http.begin();
+  wsServer.begin();
+  wsServer.setNoDelay(true);
+  wifiOn = true;
+  if (ok) {
+    logEvent("phone", "WiFi 熱點已開啟：%s（密碼 %s），手機連上後開 http://%s", ssid, PHONE_WIFI_PASSWORD,
+             WiFi.softAPIP().toString().c_str());
+  } else {
+    logEvent("phone", "WiFi 熱點開啟失敗");
+  }
+}
+
+void wifiStop() {
+  if (!wifiOn) return;
+  dropClient("WiFi 關閉");
+  http.stop();
+  wsServer.end();
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_OFF);
+  wifiOn = false;
+}
+
+// logger 每記一行就呼叫這裡：存進 history，有手機就順便送出
+void onLogLine(const char* line) {
+  size_t n = strlen(line);
+  if (n + 1 > sizeof(history)) return;
+  if (historyLen + n + 1 > sizeof(history)) {
+    // 丟掉最舊的幾行，騰出空間
+    size_t need = historyLen + n + 1 - sizeof(history);
+    size_t cut = need;
+    while (cut < historyLen && history[cut - 1] != '\n') cut++;
+    memmove(history, history + cut, historyLen - cut);
+    historyLen -= cut;
+  }
+  memcpy(history + historyLen, line, n);
+  history[historyLen + n] = '\n';
+  historyLen += n + 1;
+  if (conn == Conn::OPEN) queueMessage('l', line);
+}
+
+}  // namespace
+
+void phoneBegin() {
+  snprintf(ssid, sizeof(ssid), "%s", PHONE_WIFI_SSID);
+  logSetListener(&onLogLine);
+  http.on("/", HTTP_GET, handlePage);
+  http.onNotFound([]() { http.send(404, "text/plain", "not found"); });
+  wifiStart();
+}
+
+void phoneSetGamepadPresent(bool present) {
+  if (present == padPresent) return;
+  padPresent = present;
+  if (present) {
+    if (PHONE_KEEP_WIFI_WITH_GAMEPAD) {
+      viewOnly = true;
+      releaseControl("手把連上了");
+      logEvent("phone", "手把使用中：手機只能看 LOG");
+    } else {
+      logEvent("phone", "手把使用中：關閉 WiFi 熱點（避免干擾藍牙），手機會斷線");
+      wifiStop();
+    }
+  } else {
+    viewOnly = false;
+    wifiStart();
+  }
+}
+
+void phoneUpdate() {
+  if (wifiOn) {
+    http.handleClient();
+    acceptClient();
+    pollRx();
+    if (conn == Conn::HANDSHAKE) handleHandshake();
+    if (conn == Conn::OPEN) parseFrames();
+
+    unsigned long now = millis();
+    if (conn == Conn::HANDSHAKE && now - connSinceMs > HANDSHAKE_TIMEOUT_MS) dropClient("握手逾時");
+    if (conn == Conn::OPEN && now - lastRxMs > PHONE_CLIENT_TIMEOUT_MS) dropClient("超過 5 秒沒有回應");
+    // 失聯保護：遙控中超過 PHONE_CONTROL_TIMEOUT_MS 沒收到搖桿值就停車
+    if (controlling && !stalled && now - lastCtrlMs > PHONE_CONTROL_TIMEOUT_MS) {
+      stalled = true;
+      logEvent("phone", "超過 %lu ms 沒收到手機指令，當作失聯、停車", PHONE_CONTROL_TIMEOUT_MS);
+    }
+    if (txDropped > 0 && conn == Conn::OPEN && txLen < sizeof(tx) / 2) {
+      char note[80];
+      snprintf(note, sizeof(note), "(手機網路太慢，漏掉 %lu bytes 的 LOG／狀態)", txDropped);
+      txDropped = 0;
+      queueMessage('i', note);
+    }
+    pumpTx();
+  }
+
+  GamepadState next;
+  bool ready = wifiOn && conn == Conn::OPEN && controlling && !stalled && !viewOnly;
+  if (ready) {
+    next.throttle = cmdThrottle;
+    next.steer = cmdSteer;
+    next.boost = cmdBoost;
+  }
+  next.connected = ready && !waitNeutral;
+  if (next.connected) next.modeTogglePressed = modePressed;
+  modePressed = false;
+  state = next;
+}
+
+bool phoneControlling() {
+  return controlling;
+}
+
+const GamepadState& phoneState() {
+  return state;
+}
+
+const char* phoneStatusName() {
+  if (!wifiOn) return "off";
+  if (conn != Conn::OPEN) return "wifi";
+  if (!controlling) return "view";
+  if (stalled) return "lost";
+  if (waitNeutral) return "wait";
+  return "ok";
+}
+
+unsigned long phoneTakeUpdateCount() {
+  unsigned long n = ctrlCount;
+  ctrlCount = 0;
+  return n;
+}
+
+void phoneRumble(int durationMs) {
+  if (conn != Conn::OPEN || !controlling) return;
+  unsigned long now = millis();
+  if (now - lastRumbleMs < RUMBLE_COOLDOWN_MS) return;
+  lastRumbleMs = now;
+  char buf[12];
+  snprintf(buf, sizeof(buf), "%d", durationMs);
+  queueMessage('v', buf);
+}
+
+bool phoneStatusDue() {
+  if (conn != Conn::OPEN) return false;
+  unsigned long now = millis();
+  if (now - lastStatusMs < PHONE_STATUS_MS) return false;
+  lastStatusMs = now;
+  return true;
+}
+
+void phoneSendStatus(const char* json) {
+  queueMessage('s', json);
+}
+
+#else  // FEATURE_PHONE 關閉：全部變成空函式
+
+namespace {
+GamepadState emptyState;
+}
+
+void phoneBegin() {}
+void phoneUpdate() {}
+void phoneSetGamepadPresent(bool) {}
+bool phoneControlling() {
+  return false;
+}
+const GamepadState& phoneState() {
+  return emptyState;
+}
+const char* phoneStatusName() {
+  return "off";
+}
+unsigned long phoneTakeUpdateCount() {
+  return 0;
+}
+void phoneRumble(int) {}
+bool phoneStatusDue() {
+  return false;
+}
+void phoneSendStatus(const char*) {}
+
+#endif  // FEATURE_PHONE

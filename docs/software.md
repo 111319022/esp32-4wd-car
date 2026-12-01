@@ -1,6 +1,6 @@
 # 韌體架構與控制邏輯
 
-> 狀態（2026-11-25）：`car_main` 已用 esp32_bluepad32 4.1.0 編譯。2026-11-25 改成一次只用一支手把（D15）並加入 Flash LOG（D16），這兩項只有編譯通過、還沒燒錄實測。手把的右 Joy-Con 按鍵、震動、搖桿歸零在 2026-11-04 實測通過；馬達方向 2026-11-20 實測通過。
+> 狀態（2026-12-01）：`car_main` 已用 esp32_bluepad32 4.1.0 編譯。2026-11-25 改成一次只用一支手把（D15）並加入 Flash LOG（D16）；2026-12-01 加入手機遙控與手機即時 LOG（D18），只有編譯通過、還沒燒錄實測。手把的右 Joy-Con 按鍵、震動、搖桿歸零在 2026-11-04 實測通過；馬達方向 2026-11-20 實測通過。
 
 ## 模組
 
@@ -10,25 +10,27 @@
 | `config.h` | 腳位、功能開關、所有可調參數 | — |
 | `motors.*` | L298N 坦克式驅動 | `motorsBegin`、`motorsSet`、`motorsSetPercent`、`motorsStop` |
 | `sonar.*` | 三顆 HC-SR04 輪流測距 | `sonarBegin`、`sonarUpdate`、`sonarCm` |
-| `gamepad.*` | Bluepad32 手把：一次只用一支（一支 Joy-Con 或一支大手把）、連上後停止搜尋新手把、搖桿歸零、補送 Joy-Con 震動指令 | `gamepadBegin`、`gamepadUpdate`、`gamepadState`、`gamepadRumble`、`gamepadSlotStatus`、`gamepadShortName`、`gamepadTakeUpdateCount` |
+| `gamepad.*` | Bluepad32 手把：一次只用一支（一支 Joy-Con 或一支大手把）、連上後停止搜尋新手把、搖桿歸零、補送 Joy-Con 震動指令 | `gamepadBegin`、`gamepadUpdate`、`gamepadState`、`gamepadRumble`、`gamepadSlotStatus`、`gamepadShortName`、`gamepadTakeUpdateCount`、`gamepadPresent`、`gamepadSetAccepting` |
 | `autopilot.*` | 自動避障狀態機 | `autopilotReset`、`autopilotStep`、`autopilotStateName` |
 | `battery.*` | 電池電壓監測 | `batteryBegin`、`batteryUpdate`、`batteryVolts`、`batteryLow`、`batteryCritical` |
 | `extras.*` | 選配車燈、喇叭 | `extrasBegin`、`extrasUpdate`、`extrasOff` |
-| `logger.*` | 事件與狀態快照 LOG：存在 Flash（LittleFS），序列埠指令 `log dump`／`log clear`／`log info` | `logBegin`、`logEvent`、`logSnapshot`、`logUpdate`、`logDumping` |
+| `logger.*` | 事件與狀態快照 LOG：存在 Flash（LittleFS），序列埠指令 `log dump`／`log clear`／`log info`；每記一行就通知手機網頁 | `logBegin`、`logEvent`、`logSnapshot`、`logUpdate`、`logDumping`、`logSetListener` |
+| `phone.*`、`phone_page.h` | 手機遙控（D18）：WiFi 熱點、內建網頁、極簡 WebSocket、手機失聯停車、轉送即時 LOG | `phoneBegin`、`phoneUpdate`、`phoneState`、`phoneSetGamepadPresent`、`phoneControlling`、`phoneRumble`、`phoneStatusDue`、`phoneSendStatus`、`phoneStatusName`、`phoneTakeUpdateCount` |
 
 ## 主迴圈
 
 每圈 loop 依序：
 
-1. `gamepadUpdate()`：讀手把
+1. `gamepadUpdate()`：讀手把；接著 `phoneSetGamepadPresent()`／`phoneUpdate()`：手把在線就關 WiFi，否則處理手機網頁與 WebSocket；手機遙控中呼叫 `gamepadSetAccepting(false)` 不接受手把。手把在線用手把的搖桿值，否則用手機的（D18）
 2. `sonarUpdate()`：距離上次量測滿 30 ms 才量下一顆（左 → 中 → 右），每顆約每 90 ms 更新一次
 3. `batteryUpdate()`：每 100 ms 取樣、平滑
 4. 依模式算出左右輪速度（%）
 5. 電池保護覆寫速度
 6. `motorsSetPercent()` 輸出到 L298N
 7. 記 LOG：第一次出現的電池警告、狀態快照（可以開車時每 1 秒、沒手把時每 10 秒）
-8. 每 200 ms 在序列埠印出給人看的狀態（`DEBUG_SERIAL`），每 100 ms 印一行給監看網頁讀的 `GP ...`（`DEBUG_STREAM`），見下方「除錯輸出」；正在送 LOG 時不印
-9. `logUpdate()`：處理序列埠指令；車子停住 1 秒後把 LOG 暫存寫進 Flash；分段送出 LOG
+8. 每 `PHONE_STATUS_MS`（200 ms）送一次車子狀態給手機網頁（有手機連著時）
+9. 每 200 ms 在序列埠印出給人看的狀態（`DEBUG_SERIAL`），每 100 ms 印一行給監看網頁讀的 `GP ...`（`DEBUG_STREAM`），見下方「除錯輸出」；正在送 LOG 時不印
+10. `logUpdate()`：處理序列埠指令；車子停住 1 秒後把 LOG 暫存寫進 Flash；分段送出 LOG
 
 **不可長時間阻塞**：超音波的 `pulseIn` 最多阻塞約 20 ms，這已經是上限。需要計時的動作（例如後退 0.5 秒）一律用 `millis()` 寫成狀態機。
 
@@ -175,6 +177,7 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 | `ol`／`or` | 實際輸出到 L298N 的速度（%） |
 | `dl`／`dc`／`dr` | 左前／正前／右前距離（cm），300 = 沒有回波 |
 | `bat`／`low`／`crit` | 電池電壓；是否低於 `BATTERY_LOW_V`；是否觸發停車保護 |
+| `ph` | 手機狀態：`off` WiFi 關、`wifi` 熱點開著沒手機、`view` 手機只看、`wait` 遙控中等搖桿回中、`lost` 遙控中但失聯、`ok` 遙控中 |
 
 只插 USB 沒接電池時 `crit=1`，`ol`／`or` 會一直是 0，看 `cl`／`cr` 就知道車子本來要怎麼走。要改欄位時，`car_main.ino` 和網頁的 `parseGp()` 要一起改。
 
@@ -200,8 +203,9 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 | `[assist]` | 防撞輔助開始禁止前進（含正前距離） |
 | `[auto]` | 自動避障狀態變化（CRUISE／BACKUP／TURN，含三個距離） |
 | `[battery]` | 開機後第一次出現的電池狀態（沒接電池／低電量／停車保護），以及停車鎖定 |
+| `[phone]` | WiFi 熱點開／關、手機連線／斷線、開始／停止遙控、搖桿回中、超過 300 ms 沒收到指令（失聯停車）與恢復 |
 
-快照欄位：`pad` 可以開車、`c` 手把（`JL`／`JR`／`STD`，`-` = 沒有）、`m` 模式、`a` 避障狀態、`T`／`S` 搖桿、`zr` 加速、`o` 左／右輪實際輸出 %、`d` 左前／正前／右前 cm、`b` 電池 V、**`hz` 手把每秒送來幾次新資料**（明顯變低 = 藍牙不穩、延遲）、**`lp` 這段時間 loop 最久跑了幾 ms**（大於 30 代表有東西卡住，寫 Flash 的那一秒會比較高）。
+快照欄位：`pad` 可以開車、`c` 遙控來源（`JL`／`JR`／`STD` 手把、`PH` 手機，`-` = 沒有）、`m` 模式、`a` 避障狀態、`T`／`S` 搖桿、`zr` 加速、`o` 左／右輪實際輸出 %、`d` 左前／正前／右前 cm、`b` 電池 V、**`hz` 遙控每秒送來幾次新資料**（手把明顯變低 = 藍牙不穩、延遲；手機正常約 20）、**`lp` 這段時間 loop 最久跑了幾 ms**（大於 30 代表有東西卡住，寫 Flash 的那一秒會比較高）、`ph` 手機狀態（同上方 `GP` 行的 `ph`）。
 
 寫入規則（參數在 `config.h` 的「Flash LOG」）：
 
@@ -219,6 +223,37 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 | `log clear` | 刪除兩個檔案與暫存 |
 
 監看網頁的「下載車上 LOG」就是送 `log dump`，收完存成 `car_flash_log_<時間>.txt`。
+
+## 手機遙控（`phone.*`，見 decisions.md D18）
+
+沒帶手把時用手機開車，也可以只拿手機看即時 LOG。操作步驟見 `docs/operation.md`。
+
+- ESP32 開 WiFi 熱點 `PHONE_WIFI_SSID`（`manhengwuli-car`）、密碼 `PHONE_WIFI_PASSWORD`（`170170170`），最多 1 支手機連線。網頁在 `http://192.168.4.1`（80 埠，內建 `WebServer`），即時資料走 WebSocket（`PHONE_WS_PORT` 81 埠，`phone.cpp` 自己實作，只支援單一連線與 125 bytes 以內的短訊息）。
+- **和手把互斥**：手把在線（`gamepadPresent()`）就關 WiFi；手把斷線後重開熱點。手機遙控中（`phoneControlling()`）呼叫 `gamepadSetAccepting(false)`，停止搜尋、新連上的手把會被斷開。`PHONE_KEEP_WIFI_WITH_GAMEPAD = true` 時手把在線也保留 WiFi，但手機只能看 LOG。
+- 手機的搖桿狀態也用 `GamepadState`，主程式的混控、防撞、自動避障、電池保護完全共用。
+- 送資料給手機先排進 `PHONE_TX_BUFFER_BYTES`（8 KB）的佇列，再用 `send(MSG_DONTWAIT)` 送出；佇列滿了就丟掉新的 LOG／狀態，網頁會顯示漏掉多少。手機一連上先補送最近 `PHONE_LOG_HISTORY_BYTES`（3 KB）的 LOG。
+- 改網頁直接改 `phone_page.h`（HTML／CSS／JS 都在裡面）。
+
+通訊格式（文字訊息，第一個字元是類型）：
+
+| 方向 | 訊息 | 意義 |
+|---|---|---|
+| 手機 → 車 | `c <油門> <轉向> <加速>` | 遙控中每 `PHONE_CONTROL_INTERVAL_MS`（50 ms）一次；油門／轉向 −512～512，加速 0／1 |
+| 手機 → 車 | `m`／`x`／`p` | 切換模式／停止遙控／心跳（沒在遙控時每秒一次） |
+| 車 → 手機 | `k <JSON>` | 連上時送一次：防撞距離、送指令間隔、熱點名稱 |
+| 車 → 手機 | `l <一行 LOG>` | 事件與狀態快照，格式和 Flash LOG 相同 |
+| 車 → 手機 | `s <JSON>` | 每 200 ms 的車子狀態：`src` 遙控來源、`pad` 手把在線、`ph` 手機狀態、`mode`／`auto`、`T`／`S`、`dl`／`dc`／`dr`、`cl`／`cr`、`ol`／`or`、`bat`／`low`／`crit`、`as` 防撞禁止前進中 |
+| 車 → 手機 | `v <ms>`／`i <訊息>` | 震動／提示訊息 |
+
+安全規則：
+
+| 情況 | 車子的反應 |
+|---|---|
+| 按「開始遙控」、或失聯後恢復 | 先收到搖桿回中（油門、轉向都是 0）才能開 |
+| 遙控中超過 `PHONE_CONTROL_TIMEOUT_MS`（300 ms）沒收到 `c` | 停車、回到手動，LOG 記「沒收到手機指令，當作失聯」 |
+| 網頁切到背景、鎖螢幕、關閉 | 網頁送 `x` 停止遙控；就算沒送出，300 ms 後也會停車 |
+| 重新載入網頁 | 先停止遙控、停車，再送網頁 |
+| 手機超過 `PHONE_CLIENT_TIMEOUT_MS`（5 秒）沒送任何訊息 | 斷開連線，重新接受手把 |
 
 ## 參數調整指南
 
@@ -238,6 +273,8 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 | 自動模式原地轉不動 | `AUTO_TURN_PCT` 調大 |
 | 超音波讀值亂跳 | 確認接線與分壓；之後可加中位數濾波（待辦） |
 | 手把操作有延遲 | 下載 Flash LOG 看快照的 `hz`（手把更新次數）和 `lp`（loop 最長耗時）：`hz` 低是藍牙問題（距離、干擾、電量），`lp` 高是程式卡住 |
+| 手機遙控常常「失聯，已停車」 | 先靠近一點、關掉手機的行動數據；仍會發生再把 `PHONE_CONTROL_TIMEOUT_MS` 調大一點（例如 500） |
+| 手機網頁顯示「漏掉 … bytes 的 LOG」 | 手機網路太慢：`PHONE_TX_BUFFER_BYTES` 調大，或 `PHONE_STATUS_MS` 調長 |
 | LOG 一直出現「RAM 暫存滿了」 | 自動模式跑很久沒停車：`LOG_RAM_BUFFER_BYTES` 調大，或 `LOG_SNAPSHOT_DRIVE_MS` 調長 |
 
 ## 待辦
@@ -246,6 +283,7 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 - [x] 用 `test_gamepad` 確認雙 Joy-Con 的 A/B、ZR、「＋」、搖桿方向與震動（2026-11-04）
 - [ ] 燒錄 D15／D16 版 `car_main`：單支 Joy-Con 與大手把能開、第二支被拒絕、延遲有沒有改善；Flash LOG 能下載
 - [ ] 用 `test_gamepad` 確認左 Joy-Con、大手把（Xbox、PS、Switch Pro）的搖桿方向與按鍵對應
+- [ ] 燒錄 D18 版 `car_main`：手機能連、能開、看得到即時 LOG；鎖螢幕 1 秒內停車；手把連上時手機被斷開、手把斷線後熱點重新出現
 - [ ] 超音波加中位數濾波（取最近 3 次的中位數），減少偶發的錯誤讀值
 - [ ] 自動模式加「手動接管」：自動模式中推搖桿就暫時改為手動
 - [ ] （選配）啟用車燈、喇叭並實測
