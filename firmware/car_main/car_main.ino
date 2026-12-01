@@ -27,6 +27,7 @@ unsigned long lastStreamMs = 0;
 unsigned long lastSnapshotMs = 0;
 unsigned long maxLoopUs = 0;
 bool prevAssistBlock = false;
+unsigned long assistBlockStartMs = 0;
 AutoState prevAutoState = AutoState::CRUISE;
 bool batteryNoticeLogged = false;
 
@@ -67,26 +68,48 @@ void rumble(int durationMs) {
   phoneRumble(durationMs);
 }
 
-// 手動模式：搖桿 → 左右輪速度（%），含防撞輔助
-void manualDrive(const GamepadState& gp, int leftCm, int centerCm, int rightCm, int& leftPct, int& rightPct) {
+// 手動模式：搖桿 → 左右輪速度（%），含防撞輔助（見 decisions.md D19）
+// 回傳 true = 這一圈要短路煞車（剛開始禁止前進的 ASSIST_BRAKE_MS 內）
+bool manualDrive(const GamepadState& gp, int leftCm, int centerCm, int rightCm, int& leftPct, int& rightPct) {
   int limit = gp.boost ? SPEED_LIMIT_BOOST_PCT : SPEED_LIMIT_NORMAL_PCT;
   int throttle = gp.throttle * 100 / 512;
   int steer = gp.steer * 100 / 512;
+  bool forward = throttle > 0;
 
-  // 防撞輔助：正前方太近時不准前進，但可以後退和原地轉向
-  bool assistBlock = centerCm < ASSIST_STOP_CM && throttle > 0;
-  if (assistBlock && !prevAssistBlock) logEvent("assist", "正前 %d cm，禁止前進", centerCm);
+  // 禁止前進（可以後退、原地轉）：
+  //   正前太近；或左前／右前太近、又沒有往另一邊轉（直直開車角會撞到柱子）
+  bool frontBlock = centerCm < ASSIST_STOP_CM;
+  bool leftBlock = leftCm < ASSIST_SIDE_STOP_CM && steer < ASSIST_SIDE_AWAY_PCT;     // 左前近：要往右轉才能前進
+  bool rightBlock = rightCm < ASSIST_SIDE_STOP_CM && steer > -ASSIST_SIDE_AWAY_PCT;  // 右前近：要往左轉才能前進
+  bool assistBlock = forward && (frontBlock || leftBlock || rightBlock);
+  unsigned long now = millis();
+  if (assistBlock && !prevAssistBlock) {
+    assistBlockStartMs = now;
+    logEvent("assist", "左前／正前／右前 %d／%d／%d cm，禁止前進", leftCm, centerCm, rightCm);
+  }
   prevAssistBlock = assistBlock;
+
   if (assistBlock) {
     throttle = 0;
     rumble(RUMBLE_WARN_MS);
-  } else if (min(leftCm, rightCm) < ASSIST_WARN_SIDE_CM) {
-    rumble(RUMBLE_WARN_MS);  // 側邊只提醒，不干預
+  } else {
+    // 減速區：正前越近，前進油門上限越低（全速衝過來時，煞車距離和超音波更新間隔都不夠）
+    if (forward && centerCm < ASSIST_SLOW_CM) {
+      int cap = map(centerCm, ASSIST_STOP_CM, ASSIST_SLOW_CM, ASSIST_SLOW_MIN_PCT, 100);
+      throttle = min(throttle, cap);
+    }
+    if (min(leftCm, rightCm) < ASSIST_WARN_SIDE_CM) rumble(RUMBLE_WARN_MS);  // 側邊很近：提醒
   }
 
   // 坦克式混控：左輪 = T + S，右輪 = T − S
   leftPct = constrain(throttle + steer, -100, 100) * limit / 100;
   rightPct = constrain(throttle - steer, -100, 100) * limit / 100;
+
+  if (assistBlock && now - assistBlockStartMs < ASSIST_BRAKE_MS) {
+    leftPct = rightPct = 0;
+    return true;
+  }
+  return false;
 }
 
 // 電池狀態只在開機後第一次發生時記一筆（電壓在門檻附近會一直跳，每次都記會塞滿 LOG）
@@ -113,13 +136,15 @@ void logSnapshotIfDue(const GamepadState& gp, int leftCm, int centerCm, int righ
   lastSnapshotMs = now;
   // hz = 遙控每秒送來幾次新資料（手把太低代表藍牙不穩；手機約 20 次）；lp = 這段時間內 loop 最久跑了幾 ms
   // ph = 手機狀態（off／wifi／view／wait／lost／ok，見 phone.h）
+  // ne = 左前／正前／右前 這段時間各有幾次沒收到回波（正前約 16 次／秒、左右前約 8 次／秒；很高 = 回音常彈開或模組不良）
   unsigned long padCount = gamepadTakeUpdateCount();
   unsigned long phoneCount = phoneTakeUpdateCount();
   unsigned long hz = (gamepadPresent() ? padCount : phoneCount) * 1000 / max(elapsed, 1UL);
-  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu ph=%s", gp.connected,
+  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu ph=%s ne=%lu/%lu/%lu", gp.connected,
               inputName(), mode == DriveMode::AUTO ? "AUTO" : "MAN", autopilotStateName(), gp.throttle, gp.steer,
               gp.boost, leftPct, rightPct, leftCm, centerCm, rightCm, batteryVolts(), hz, maxLoopUs / 1000,
-              phoneStatusName());
+              phoneStatusName(), sonarTakeDropouts(SONAR_LEFT), sonarTakeDropouts(SONAR_CENTER),
+              sonarTakeDropouts(SONAR_RIGHT));
   maxLoopUs = 0;
 }
 
@@ -175,8 +200,9 @@ void loop() {
       logEvent("mode", "%s", mode == DriveMode::AUTO ? "自動避障" : "手動");
     }
 
+    bool brake = false;
     if (mode == DriveMode::MANUAL) {
-      manualDrive(gp, leftCm, centerCm, rightCm, leftPct, rightPct);
+      brake = manualDrive(gp, leftCm, centerCm, rightCm, leftPct, rightPct);
     } else {
       autopilotStep(leftCm, centerCm, rightCm, leftPct, rightPct);
       if (autopilotState() != prevAutoState) {
@@ -196,7 +222,11 @@ void loop() {
       rumble(RUMBLE_WARN_MS);
     }
 
-    motorsSetPercent(leftPct, rightPct);
+    if (brake) {
+      motorsBrake();  // 防撞輔助剛擋下前進：短路煞車，比滑行停得快
+    } else {
+      motorsSetPercent(leftPct, rightPct);
+    }
     extrasUpdate(gp.lightTogglePressed, gp.hornHeld, leftPct == 0 && rightPct == 0, leftPct < 0 && rightPct < 0);
   }
 

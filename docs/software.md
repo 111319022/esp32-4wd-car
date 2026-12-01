@@ -11,7 +11,7 @@
 | `motors.*` | L298N 坦克式驅動 | `motorsBegin`、`motorsSet`、`motorsSetPercent`、`motorsStop` |
 | `sonar.*` | 三顆 HC-SR04 輪流測距 | `sonarBegin`、`sonarUpdate`、`sonarCm` |
 | `gamepad.*` | Bluepad32 手把：一次只用一支（一支 Joy-Con 或一支大手把）、連上後停止搜尋新手把、搖桿歸零、補送 Joy-Con 震動指令 | `gamepadBegin`、`gamepadUpdate`、`gamepadState`、`gamepadRumble`、`gamepadSlotStatus`、`gamepadShortName`、`gamepadTakeUpdateCount`、`gamepadPresent`、`gamepadSetAccepting` |
-| `autopilot.*` | 自動避障狀態機 | `autopilotReset`、`autopilotStep`、`autopilotStateName` |
+| `autopilot.*` | 自動避障狀態機（電腦模擬：`tools/autopilot_sim`） | `autopilotReset`、`autopilotStep`、`autopilotStateName` |
 | `battery.*` | 電池電壓監測 | `batteryBegin`、`batteryUpdate`、`batteryVolts`、`batteryLow`、`batteryCritical` |
 | `extras.*` | 選配車燈、喇叭 | `extrasBegin`、`extrasUpdate`、`extrasOff` |
 | `logger.*` | 事件與狀態快照 LOG：存在 Flash（LittleFS），序列埠指令 `log dump`／`log clear`／`log info`；每記一行就通知手機網頁 | `logBegin`、`logEvent`、`logSnapshot`、`logUpdate`、`logDumping`、`logSetListener` |
@@ -113,33 +113,49 @@ Joy-Con、Switch Pro 連線時大約每秒送 60 次資料。超過 `PAD_DATA_TI
 
 T、S 是歸零、死區之後的搖桿值（−512～512），先換算成 −100～100%，混控結果限制在 −100～100%，再乘上速度上限（平常 `SPEED_LIMIT_NORMAL_PCT` 85%，按住加速鍵 100%）。連線時的自動歸零加上死區 `STICK_DEADZONE`，避免放開搖桿時車子緩慢飄移。
 
-### 防撞輔助（手動模式）
+### 超音波（`sonar.*`）
 
-- 正前方 < `ASSIST_STOP_CM`（25 cm；速度上限調高後由 15 加大）且駕駛想前進：油門歸零、手把震動。後退與原地轉向仍可操作。
-- 左前或右前 < `ASSIST_WARN_SIDE_CM`（10 cm）：手把震動提醒，不干預駕駛。
+- 三顆輪流觸發，每 `SONAR_INTERVAL_MS`（30 ms）量一顆，順序「正前、左前、正前、右前」：正前每 60 ms、左前／右前每 120 ms 更新一次。
+- **漏回音保持**（D19）：斜面、圓柱常把聲波彈開，收不到回波。這時如果這顆在 `SONAR_DROPOUT_HOLD_MS`（0.4 秒）內量到過小於 `SONAR_HOLD_MAX_CM`（150 cm）的東西，就沿用那個距離，不會突然變成 300 cm「前面很空」。
+- LOG 快照的 `ne=左/正/右` 是這一秒各顆漏回音的次數（正前約 16 次量測／秒、左右前約 8 次）。
+
+### 防撞輔助（手動模式，D19）
+
+- **減速區**：正前 < `ASSIST_SLOW_CM`（70 cm）時限制前進油門，越近越慢，到 `ASSIST_STOP_CM` 時剩 `ASSIST_SLOW_MIN_PCT`（35%）。
+- **禁止前進**（可以後退、原地轉），手把震動：
+  - 正前 < `ASSIST_STOP_CM`（25 cm）；或
+  - 左前（右前）< `ASSIST_SIDE_STOP_CM`（15 cm），而且沒有往右（左）轉至少 `ASSIST_SIDE_AWAY_PCT`（20%）——直直開車角會撞到柱子。
+- **短路煞車**：剛禁止前進的 `ASSIST_BRAKE_MS`（150 ms）內，L298N 兩支方向腳同為 HIGH（`motorsBrake()`），比滑行停得快。
+- 左前或右前 < `ASSIST_WARN_SIDE_CM`（10 cm）：震動提醒。
 - 震動有冷卻時間 `RUMBLE_COOLDOWN_MS`，不會一直震。
 
-### 自動避障：狀態機
+### 自動避障：狀態機（D19）
 
 ```
-        任一顆 < 10 cm
-CRUISE ─────────────────▶ BACKUP（後退 0.5 秒）
-  │  ▲                       │
-  │  │ 正前 > 40 cm          │ 時間到，選較空的一側
-  │  │                       ▼
-  └──┼── 正前 < 30 cm ─────▶ TURN（原地轉向）
-     └──────────────────────┘ │
-                              └─ 轉超過 1.5 秒仍未脫困 → BACKUP
+            任一顆 < 12 cm／卡住
+CRUISE ─────────────────────────▶ BACKUP（後退 0.45 秒）
+  ▲  │                               │
+  │  │ 正前 < 35 cm                  │ 時間到
+  │  ▼                               ▼
+  │ TURN（原地轉）◀───────────────────┘
+  │  │  至少轉 0.2 秒（卡住時 0.9 秒）
+  └──┘  正前 > 50 cm、左前右前 > 20 cm，持續 0.15 秒
+        轉超過 2 秒仍未脫困 → BACKUP
 ```
 
-CRUISE 狀態的規則依優先順序判斷，符合一條就執行：
+CRUISE 每一圈：
 
-1. 任一顆 < `AUTO_EMERGENCY_CM`（10 cm）→ 進入 BACKUP
-2. 正前 < `AUTO_FRONT_CM`（30 cm）→ 進入 TURN，轉向較空的一側
-3. 左前 < `AUTO_SIDE_CM`（20 cm）→ 往右微調；右前 < 20 cm → 往左微調
-4. 其他 → 直行（`AUTO_CRUISE_PCT`）
+1. 任一顆 < `AUTO_EMERGENCY_CM`（12 cm）→ BACKUP
+2. 正前 < `AUTO_FRONT_CM`（35 cm）→ TURN
+3. 卡住偵測：有量到 150 cm 內的東西，三個距離卻 `AUTO_NO_PROGRESS_MS`（1.5 秒）都沒變超過 4 cm → 車子沒在動（車角卡在超音波看不到的角度）→ BACKUP，之後至少轉 `AUTO_STUCK_TURN_MS`（0.9 秒）
+4. 速度：正前 < `AUTO_SLOW_CM`（90 cm）時從 `AUTO_CRUISE_PCT`（45%）降到 `AUTO_CRUISE_MIN_PCT`（35%）
+5. 轉向：左前、右前比 `AUTO_SIDE_CM`（35 cm）近多少，就往另一邊轉多少（每 cm 2.5%，最多 50%）；兩邊都近就看哪邊比較近
 
-TURN 回到 CRUISE 的條件是正前 > `AUTO_FRONT_CM + AUTO_CLEAR_MARGIN_CM`（40 cm），多留的 10 cm 避免在門檻附近來回抖動。
+轉向方向：往左前、右前比較空的一邊；`AUTO_TURN_MEMORY_MS`（2.5 秒）內剛轉過就沿用上次方向，避免在角落左右來回。`AUTO_STUCK_WINDOW_MS`（6 秒）內後退 3 次也算卡住。
+
+### 模擬器（`tools/autopilot_sim`）
+
+在電腦上編譯車上同一份 `autopilot.cpp`、`config.h`，放進隨機擺柱子、紙箱的 4 m × 3 m 場地跑，統計碰撞次數；`--manual` 模擬手動全速直衝牆、柱子，看防撞輔助停不停得住。改 `AUTO_*`／`ASSIST_*` 參數後先跑模擬比較，再上實車。用法寫在 `sim.cpp` 開頭。車速、慣性、回音都是估計值（`--specular` 可改「多斜還收得到回音」），只能比較好壞，最後以實車 LOG 為準。手動防撞在模擬器裡是 `manualDrive()` 的簡化複本，改那邊要一起改。
 
 ### 安全保護（優先於所有模式）
 
@@ -200,12 +216,12 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 | `[log]` | 開機（含**重開機原因**：POWERON 開電源／EN、BROWNOUT 電壓不足、PANIC 當機、WDT 卡住）、LOG 清除、RAM 暫存滿了丟掉多少 |
 | `[gamepad]` | 手把連線／斷線／被拒絕、歸零完成或失敗、搖桿回中可以開車 |
 | `[mode]` | 手動／自動切換 |
-| `[assist]` | 防撞輔助開始禁止前進（含正前距離） |
+| `[assist]` | 防撞輔助開始禁止前進（含左前／正前／右前距離） |
 | `[auto]` | 自動避障狀態變化（CRUISE／BACKUP／TURN，含三個距離） |
 | `[battery]` | 開機後第一次出現的電池狀態（沒接電池／低電量／停車保護），以及停車鎖定 |
 | `[phone]` | WiFi 熱點開／關、手機連上／離開熱點、收到網頁請求、手機（WebSocket）連線／斷線、開始／停止遙控、搖桿回中、超過 300 ms 沒收到指令（失聯停車）與恢復 |
 
-快照欄位：`pad` 可以開車、`c` 遙控來源（`JL`／`JR`／`STD` 手把、`PH` 手機，`-` = 沒有）、`m` 模式、`a` 避障狀態、`T`／`S` 搖桿、`zr` 加速、`o` 左／右輪實際輸出 %、`d` 左前／正前／右前 cm、`b` 電池 V、**`hz` 遙控每秒送來幾次新資料**（手把明顯變低 = 藍牙不穩、延遲；手機正常約 20）、**`lp` 這段時間 loop 最久跑了幾 ms**（大於 30 代表有東西卡住，寫 Flash 的那一秒會比較高）、`ph` 手機狀態（同上方 `GP` 行的 `ph`）。
+快照欄位：`pad` 可以開車、`c` 遙控來源（`JL`／`JR`／`STD` 手把、`PH` 手機，`-` = 沒有）、`m` 模式、`a` 避障狀態、`T`／`S` 搖桿、`zr` 加速、`o` 左／右輪實際輸出 %、`d` 左前／正前／右前 cm、`b` 電池 V、**`hz` 遙控每秒送來幾次新資料**（手把明顯變低 = 藍牙不穩、延遲；手機正常約 20）、**`lp` 這段時間 loop 最久跑了幾 ms**（大於 30 代表有東西卡住，寫 Flash 的那一秒會比較高）、`ph` 手機狀態（同上方 `GP` 行的 `ph`）、`ne` 左前／正前／右前這段時間各漏了幾次回音。
 
 寫入規則（參數在 `config.h` 的「Flash LOG」）：
 
@@ -266,12 +282,16 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 | 低速時馬達只嗡嗡叫不轉 | `MOTOR_MIN_PWM` 調大 |
 | 放開搖桿車子還會動 | 先確認連線時沒碰搖桿（看監看網頁或序列埠的歸零中心）；仍會動再把 `STICK_DEADZONE` 調大 |
 | 一直「歸零失敗」 | 手把放桌上別碰；仍失敗就把 `STICK_CENTER_MAX_SPREAD` 調大 |
-| 防撞煞車太晚撞到牆 | `ASSIST_STOP_CM` 調大，或 `SPEED_LIMIT_NORMAL_PCT` 調小 |
+| 防撞煞車太晚撞到牆 | 先看 LOG 的 `ne`（漏回音很多 → 檢查超音波角度、換模組）；再把 `ASSIST_STOP_CM`／`ASSIST_SLOW_CM` 調大 |
+| 靠牆邊開時一直被擋住不能前進 | `ASSIST_SIDE_STOP_CM` 調小 |
 | 搖桿推到底還不是全速（監看網頁的 T／S 到不了 ±512） | `STICK_FULL_TRAVEL_JOYCON`／`STICK_FULL_TRAVEL_STANDARD` 調小 |
 | 車子整體太慢 | 先看電池（低於 7.4 V 就充電；L298N 本身會吃掉約 2 V），再把 `SPEED_LIMIT_NORMAL_PCT` 調高 |
 | 自動模式太早轉彎、在空曠處也一直轉 | `AUTO_FRONT_CM` 調小 |
+| 自動模式撞到柱子、紙箱角 | `AUTO_SIDE_CM` 調大、`AUTO_CRUISE_PCT` 調小；先用 `tools/autopilot_sim` 比較 |
+| 自動模式沒卡住也一直倒車轉半圈 | 卡住偵測誤判（貼牆平行開）：`AUTO_NO_PROGRESS_MS` 調長 |
+| 轉開之後要等一下才直行 | `SONAR_DROPOUT_HOLD_MS` 調短 |
 | 自動模式原地轉不動 | `AUTO_TURN_PCT` 調大 |
-| 超音波讀值亂跳 | 確認接線與分壓；之後可加中位數濾波（待辦） |
+| 超音波讀值亂跳 | 確認接線與分壓；看 LOG 的 `ne` 哪一顆漏最多，和其他顆互換找出壞模組 |
 | 手把操作有延遲 | 下載 Flash LOG 看快照的 `hz`（手把更新次數）和 `lp`（loop 最長耗時）：`hz` 低是藍牙問題（距離、干擾、電量），`lp` 高是程式卡住 |
 | 手機遙控常常「失聯，已停車」 | 先靠近一點、關掉手機的行動數據；仍會發生再把 `PHONE_CONTROL_TIMEOUT_MS` 調大一點（例如 500） |
 | 手機網頁顯示「漏掉 … bytes 的 LOG」 | 手機網路太慢：`PHONE_TX_BUFFER_BYTES` 調大，或 `PHONE_STATUS_MS` 調長 |
@@ -284,6 +304,7 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 - [ ] 燒錄 D15／D16 版 `car_main`：單支 Joy-Con 與大手把能開、第二支被拒絕、延遲有沒有改善；Flash LOG 能下載
 - [ ] 用 `test_gamepad` 確認左 Joy-Con、大手把（Xbox、PS、Switch Pro）的搖桿方向與按鍵對應
 - [ ] 燒錄 D18 版 `car_main`：手機能連、能開、看得到即時 LOG；鎖螢幕 1 秒內停車；手把連上時手機被斷開、手把斷線後熱點重新出現
-- [ ] 超音波加中位數濾波（取最近 3 次的中位數），減少偶發的錯誤讀值
+- [x] 超音波漏回音處理（D19 改用「漏回音保持」，不用中位數濾波）
+- [ ] 燒錄 D19 版 `car_main`：實車跑自動模式、手動直衝牆／柱子，下載 LOG 看 `ne`、`[assist]`、`[auto]`
 - [ ] 自動模式加「手動接管」：自動模式中推搖桿就暫時改為手動
 - [ ] （選配）啟用車燈、喇叭並實測

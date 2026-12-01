@@ -69,3 +69,12 @@ void motorsSetPercent(int leftPct, int rightPct) {
 void motorsStop() {
   motorsSet(0, 0);
 }
+
+void motorsBrake() {
+  digitalWrite(PIN_IN1, HIGH);
+  digitalWrite(PIN_IN2, HIGH);
+  digitalWrite(PIN_IN3, HIGH);
+  digitalWrite(PIN_IN4, HIGH);
+  pwmWrite(PIN_ENA, CH_LEFT, PWM_MAX);
+  pwmWrite(PIN_ENB, CH_RIGHT, PWM_MAX);
+}

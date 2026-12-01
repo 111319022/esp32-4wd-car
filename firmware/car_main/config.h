@@ -81,27 +81,56 @@ constexpr bool JOYCON_RIGHT_THROTTLE_INVERTED = false;  // 右 Joy-Con 往上推
 constexpr bool JOYCON_RIGHT_STEER_INVERTED = false;     // 右 Joy-Con 往右推應該右轉（實測）
 
 // ===== 防撞輔助（手動模式）=====
-constexpr int ASSIST_STOP_CM = 25;       // 正前方小於此距離：禁止前進（速度上限調高後由 15 加大）
-constexpr int ASSIST_WARN_SIDE_CM = 10;  // 左前／右前小於此距離：只震動提醒
+// 2026-12-01 改版（見 decisions.md D19）：以前只在正前 < 25 cm 時把油門歸零（馬達滑行），
+// 實測車子還是撞上去——主因是超音波常漏回音（見下方 SONAR_DROPOUT_HOLD_MS），其次是全速滑行停不住
+constexpr int ASSIST_STOP_CM = 25;       // 正前方小於此距離：禁止前進
+constexpr int ASSIST_SLOW_CM = 70;       // 正前方小於此距離：開始限制前進速度，越近越慢
+constexpr int ASSIST_SLOW_MIN_PCT = 35;  // 到 ASSIST_STOP_CM 時前進油門最多剩這麼多 %（太低 TT 馬達會轉不動）
+constexpr int ASSIST_SIDE_STOP_CM = 15;  // 左前／右前小於此距離：除非往另一邊轉，否則禁止前進（車角會撞柱子）
+constexpr int ASSIST_SIDE_AWAY_PCT = 20; // 「往另一邊轉」：轉向量至少要這麼多 %
+constexpr int ASSIST_WARN_SIDE_CM = 10;  // 左前／右前小於此距離：震動提醒
+constexpr unsigned long ASSIST_BRAKE_MS = 150;  // 開始禁止前進時，先短路煞車這麼久（L298N 兩腳同為 HIGH），比滑行停得快
 constexpr int RUMBLE_WARN_MS = 200;
 constexpr int RUMBLE_COOLDOWN_MS = 600;  // 兩次震動之間至少間隔
 
 // ===== 超音波 =====
-constexpr int SONAR_INTERVAL_MS = 30;               // 三顆輪流觸發的間隔，避免互相干擾
+constexpr int SONAR_INTERVAL_MS = 30;               // 輪流觸發的間隔，避免互相干擾（正前每 60 ms、左右前每 120 ms 更新一次）
 constexpr unsigned long SONAR_TIMEOUT_US = 20000;   // 約 3.4 m，超過視為沒有障礙物
 constexpr int SONAR_MAX_CM = 300;                   // 沒收到回波時回報的距離
+// 漏回音保持：2026-12-01 LOG 顯示車子斜著靠近牆、柱子時常常收不到回音（例如 正前 300 → 半秒後 17 cm），
+// 以前當作「前面很空」照衝。現在沒收到回波時，若這顆在 SONAR_DROPOUT_HOLD_MS 內量到過小於 SONAR_HOLD_MAX_CM 的東西，
+// 就沿用那個距離。調太長 → 轉開之後要多等一下才會恢復直行
+constexpr unsigned long SONAR_DROPOUT_HOLD_MS = 400;
+constexpr int SONAR_HOLD_MAX_CM = 150;
 
-// ===== 自動避障（距離單位 cm、速度單位 %）=====
-constexpr int AUTO_EMERGENCY_CM = 10;  // 任一顆小於此距離：後退
-constexpr int AUTO_FRONT_CM = 30;      // 正前方小於此距離：原地轉向
-constexpr int AUTO_SIDE_CM = 20;       // 左前或右前小於此距離：往另一邊微調
-constexpr int AUTO_CLEAR_MARGIN_CM = 10;  // 轉向時，正前方要比 AUTO_FRONT_CM 再多這些才恢復直行
-constexpr int AUTO_CRUISE_PCT = 50;
+// ===== 自動避障（距離單位 cm、速度單位 %；邏輯見 autopilot.cpp、decisions.md D19）=====
+// 2026-12-01 改版：用 tools/autopilot_sim 模擬調過，實車還要再調
+constexpr int AUTO_EMERGENCY_CM = 12;  // 任一顆小於此距離：後退再轉
+constexpr int AUTO_FRONT_CM = 35;      // 正前方小於此距離：原地轉向
+constexpr int AUTO_CLEAR_MARGIN_CM = 15;  // 轉向時，正前方要比 AUTO_FRONT_CM 再多這些才算轉開
+constexpr int AUTO_SIDE_CM = 35;       // 左前或右前小於此距離：往另一邊修正，越近修越多
+constexpr int AUTO_SIDE_CLEAR_CM = 20; // 轉向時，左前、右前也要大於此距離才算轉開（車角才不會掃到柱子）
+constexpr int AUTO_STEER_GAIN_X10 = 25;  // 側邊每近 1 cm，轉向多 2.5 %
+constexpr int AUTO_STEER_MAX_PCT = 50;
+constexpr int AUTO_SLOW_CM = 90;       // 正前方小於此距離開始減速（減速才來得及量到、停得住）
+constexpr int AUTO_CRUISE_PCT = 45;    // 前方淨空時的速度（模擬比較 45／55／65，45 碰撞最少）
+constexpr int AUTO_CRUISE_MIN_PCT = 35;  // 接近 AUTO_FRONT_CM 時的速度
 constexpr int AUTO_TURN_PCT = 60;
-constexpr int AUTO_NUDGE_PCT = 25;  // 微調時內側輪減速多少
 constexpr int AUTO_BACKUP_PCT = 50;
-constexpr unsigned long AUTO_BACKUP_MS = 500;
-constexpr unsigned long AUTO_TURN_TIMEOUT_MS = 1500;  // 轉太久還沒脫困就再後退一次
+constexpr unsigned long AUTO_BACKUP_MS = 450;
+constexpr unsigned long AUTO_TURN_MIN_MS = 200;       // 至少轉這麼久才檢查有沒有轉開（以前一進 TURN 3 ms 就又直行，一直撞同一根柱子）
+constexpr unsigned long AUTO_TURN_EXTRA_MS = 150;     // 轉開之後再多轉這麼久，讓車角離開障礙物
+constexpr unsigned long AUTO_TURN_TIMEOUT_MS = 2000;  // 轉太久還沒脫困就再後退一次
+constexpr unsigned long AUTO_TURN_MEMORY_MS = 2500;   // 上次轉完這麼久之內再遇到障礙，沿用同一個轉向（避免在角落左右來回）
+constexpr unsigned long AUTO_STUCK_WINDOW_MS = 6000;  // 這段時間內後退 AUTO_STUCK_BACKUPS 次 → 判定卡住
+constexpr int AUTO_STUCK_BACKUPS = 3;
+constexpr unsigned long AUTO_STUCK_TURN_MS = 900;     // 卡住時至少轉這麼久（約半圈，實車要校正）
+// 沒在前進：直行時有量到東西（< AUTO_NO_PROGRESS_MAX_CM），三個距離卻 AUTO_NO_PROGRESS_MS 都沒變超過 AUTO_NO_PROGRESS_CM
+// → 車角卡在柱子、紙箱角或牆上（那個角度超音波收不到回音）→ 當作卡住，後退轉半圈
+// 貼著牆平行直走時側邊距離也可能不變而誤判（只會多倒車轉一次）；太常誤判就把 MS 調長
+constexpr unsigned long AUTO_NO_PROGRESS_MS = 1500;
+constexpr int AUTO_NO_PROGRESS_CM = 4;
+constexpr int AUTO_NO_PROGRESS_MAX_CM = 150;
 
 // ===== 電池（2S 18650：滿電 8.4 V）=====
 constexpr float BATTERY_DIVIDER_RATIO = 3.0f;  // (20k + 10k) / 10k

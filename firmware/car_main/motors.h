@@ -10,3 +10,6 @@ void motorsSet(int left, int right);
 void motorsSetPercent(int leftPct, int rightPct);
 
 void motorsStop();
+
+// 短路煞車：L298N 兩支方向腳同為 HIGH、致能全開，馬達兩端短路，比滑行（motorsStop）停得快
+void motorsBrake();
