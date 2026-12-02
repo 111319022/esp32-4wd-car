@@ -40,7 +40,17 @@ constexpr int PIN_BATTERY = 39;  // ADC1，只能輸入
 // ===== 腳位：選配 =====
 constexpr int PIN_HEADLIGHT = 19;   // 白色 LED ×2，經 S8050 從 5 V 供電
 constexpr int PIN_BRAKELIGHT = 21;  // 紅色 LED ×2，各串 220Ω 直接驅動
-constexpr int PIN_BUZZER = 22;      // 5 V 有源蜂鳴器，經 S8050 驅動
+constexpr int PIN_BUZZER = 22;      // 5 V 蜂鳴器，經 S8050 驅動（D31）
+
+// ===== 喇叭（FEATURE_BUZZER，D31／D32）=====
+// false = 有源蜂鳴器（背面封膠）：按住只會單音嗶，音量只能靠硬體調
+// true  = 無源蜂鳴器（背面看得到電路板）：按住播台灣垃圾車的〈給愛麗絲〉，音量可用 BUZZER_VOLUME_PCT 調
+// 裝錯種類：有源設成 true 會變成沙沙聲；無源設成 false 只會「喀」一聲
+constexpr bool BUZZER_PASSIVE = false;          // 2026-12-02 裝的是有源；換無源後改 true
+constexpr int BUZZER_VOLUME_PCT = 30;           // 1～100（只對無源有效）：100 = 最大聲，太吵就調小
+constexpr unsigned long BUZZER_MELODY_UNIT_MS = 130;  // 一個十六分音符幾 ms：越小越快
+constexpr unsigned long BUZZER_NOTE_GAP_MS = 20;      // 每個音尾巴的空白，讓連續的音分得開
+constexpr int BUZZER_LEDC_CHANNEL = 4;  // arduino-esp32 2.x 用：馬達用 LEDC 0、1（計時器 0），蜂鳴器用 4（計時器 2），頻率互不影響
 
 // ===== 無線模式按鈕（D30）=====
 // 藍牙（手把）和 WiFi（手機）一次只開一種；長按車上的按鈕切換（會重開機）。見 radio.h

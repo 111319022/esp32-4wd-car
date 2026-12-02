@@ -14,7 +14,7 @@
 | `uturn.*` | 快速掉頭（D27）：手動模式按 X 原地轉 180 度（計時） | `uturnStart`、`uturnStep`、`uturnActive`、`uturnCancel`、`uturnPhaseName`、`uturnSetSpinMs` |
 | `autopilot.*` | 自動避障狀態機（電腦模擬：`tools/autopilot_sim`） | `autopilotReset`、`autopilotStep`、`autopilotStateName` |
 | `battery.*` | 電池電壓監測 | `batteryBegin`、`batteryUpdate`、`batteryVolts`、`batteryLow`、`batteryCritical` |
-| `extras.*` | 選配車燈、喇叭（喇叭純手動：只有按住喇叭鍵才響，D31） | `extrasBegin`、`extrasUpdate`、`extrasOff` |
+| `extras.*` | 選配車燈、喇叭（喇叭純手動：只有按住喇叭鍵才響，D31；無源蜂鳴器按住播〈給愛麗絲〉，D32） | `extrasBegin`、`extrasUpdate`、`extrasOff` |
 | `logger.*` | 事件與狀態快照 LOG：存在 Flash（LittleFS），序列埠指令 `log dump`／`log clear`／`log info`；每記一行就通知手機網頁 | `logBegin`、`logEvent`、`logSnapshot`、`logUpdate`、`logDumping`、`logSetListener`、`logSetCommandHandler`（其他序列埠指令交給主程式，例如 `uturn`） |
 | `phone.*`、`phone_page.h` | 手機遙控（D18，只在 WiFi 模式）：WiFi 熱點、內建網頁、極簡 WebSocket、手機失聯停車、轉送即時 LOG | `phoneBegin`、`phoneUpdate`、`phoneState`、`phoneControlling`、`phonePrepareRestart`、`phoneRumble`、`phoneStatusDue`、`phoneSendStatus`、`phoneStatusName`、`phoneTakeUpdateCount` |
 | `radio.*` | 藍牙／WiFi 二選一（D30）：開機讀 NVS 決定模式、長按按鈕（GPIO 23）切換並重開機、板載 LED 顯示模式 | `radioBegin`、`radioUpdate`、`radioMode`、`radioModeName`、`radioSwitchTo` |
