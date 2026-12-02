@@ -62,6 +62,11 @@ bool eventPending = false;  // 暫存裡有事件（不是只有快照）：停�
 bool prevStopped = false;
 unsigned long stoppedSinceMs = 0;
 unsigned long lastFlushMs = 0;
+// 寫 Flash 花多久（D21 除錯用：寫 Flash 時整顆 ESP32 的快取會暫停，懷疑會讓手把資料停住）
+bool anyWrite = false;
+unsigned long lastWriteEndMs = 0;
+unsigned long lastWriteDurMs = 0;
+unsigned long maxWriteMsWindow = 0;
 
 enum class DumpStage { WAIT_STOP, OLD_FILE, CUR_FILE };
 DumpStage dumpStage = DumpStage::WAIT_STOP;
@@ -96,6 +101,7 @@ void flushChunk(size_t maxBytes) {
     if (n == 0) n = min(ramLen, maxBytes);
   }
 
+  unsigned long startMs = millis();
   // 檔案太大就換新檔：舊的 /log_old.txt 刪掉，/log.txt 改名成 /log_old.txt
   if (curSize > 0 && curSize + n > LOG_FILE_MAX_BYTES) {
     LittleFS.remove(OLD_PATH);
@@ -111,6 +117,10 @@ void flushChunk(size_t maxBytes) {
   }
   size_t written = f.write(reinterpret_cast<const uint8_t*>(ram), n);
   f.close();
+  lastWriteEndMs = millis();
+  lastWriteDurMs = lastWriteEndMs - startMs;
+  if (lastWriteDurMs > maxWriteMsWindow) maxWriteMsWindow = lastWriteDurMs;
+  anyWrite = true;
   if (written != n && !dumping) Serial.printf("[log] 寫入 Flash 不完整：%u／%u bytes\n", written, n);
   curSize += written;
 
@@ -344,4 +354,38 @@ void logUpdate(bool vehicleStopped) {
 
 bool logDumping() {
   return dumping;
+}
+
+void logFlushAll() {
+#if FEATURE_FLASH_LOG
+  if (dumping) return;
+  while (fsReady && ramLen > 0) {
+    size_t before = ramLen;
+    flushChunk(LOG_FLUSH_CHUNK_BYTES * 4);
+    if (ramLen >= before) break;  // 寫不進去：放棄，不要卡死
+  }
+#endif
+}
+
+bool logLastFlashWrite(unsigned long& agoMs, unsigned long& durationMs) {
+#if FEATURE_FLASH_LOG
+  if (!anyWrite) return false;
+  agoMs = millis() - lastWriteEndMs;
+  durationMs = lastWriteDurMs;
+  return true;
+#else
+  (void)agoMs;
+  (void)durationMs;
+  return false;
+#endif
+}
+
+unsigned long logTakeMaxFlashWriteMs() {
+#if FEATURE_FLASH_LOG
+  unsigned long v = maxWriteMsWindow;
+  maxWriteMsWindow = 0;
+  return v;
+#else
+  return 0;
+#endif
 }

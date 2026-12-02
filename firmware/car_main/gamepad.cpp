@@ -31,6 +31,14 @@ Slot activeSlot = SLOT_STANDARD;
 bool activeStreams = false;      // Switch 手把：連線時會持續送資料，可以用「多久沒收到資料」判斷失聯
 unsigned long lastDataMs = 0;    // 最近一次收到新資料的時間
 bool dataStalled = false;        // 超過 PAD_DATA_TIMEOUT_MS 沒收到資料
+// 失聯後自動恢復（D21）：資料停太久 → 主動斷開；斷不開（藍牙沒回應）→ 請主程式重開機
+bool disconnectRequested = false;
+unsigned long disconnectRequestMs = 0;
+bool restartNeeded = false;
+// 震動紀錄（D21 除錯用：對照手把資料停住前有沒有送震動指令）
+unsigned long rumbleSentCount = 0;
+unsigned long lastRumbleSentMs = 0;
+bool anyRumbleSent = false;
 
 GamepadState state;
 bool prevPlus = false;
@@ -133,6 +141,7 @@ void onConnected(ControllerPtr ctl) {
   activeStreams = slot != SLOT_STANDARD || model == Controller::CONTROLLER_TYPE_SwitchProController;
   lastDataMs = millis();
   dataStalled = false;
+  disconnectRequested = false;
   calibration = StickCalibration();
   if (slot != SLOT_STANDARD) enableJoyConVibration(ctl);
   // 已經有手把了，停止搜尋新手把：藍牙不用一直掃描，連線比較穩、延遲比較小
@@ -144,8 +153,10 @@ void onConnected(ControllerPtr ctl) {
 void onDisconnected(ControllerPtr ctl) {
   if (ctl != active) return;  // 被拒絕的那支斷線，不用處理
   active = nullptr;
+  disconnectRequested = false;
   BP32.enableNewBluetoothConnections(accepting);
-  logEvent("gamepad", "%s 斷線，停車；重新開始搜尋手把", SLOT_NAMES[activeSlot]);
+  logEvent("gamepad", "%s 斷線，停車；重新開始搜尋手把（Joy-Con 按一下任一顆鍵重連，連不上就按側邊同步鍵）",
+           SLOT_NAMES[activeSlot]);
 }
 
 // ===== 原始搖桿讀值：[0] = 油門（正值前進）、[1] = 轉向（正值右轉）=====
@@ -277,7 +288,27 @@ void gamepadUpdate() {
   // 這時讀到的會是最後一筆搖桿值，不停車的話車子會照最後的指令一直跑）
   if (usable && activeStreams && !dataStalled && now - lastDataMs > PAD_DATA_TIMEOUT_MS) {
     dataStalled = true;
-    logEvent("gamepad", "%s 超過 %lu ms 沒有送資料，當作失聯、停車", SLOT_NAMES[activeSlot], PAD_DATA_TIMEOUT_MS);
+    // 順便記下停住前最後一次震動、寫 Flash 是什麼時候（找原因用，D21）
+    char rumbleInfo[32] = "沒震過";
+    if (anyRumbleSent) snprintf(rumbleInfo, sizeof(rumbleInfo), "%lu ms 前", now - lastRumbleSentMs);
+    char flashInfo[48] = "沒寫過";
+    unsigned long flashAgo = 0, flashDur = 0;
+    if (logLastFlashWrite(flashAgo, flashDur)) snprintf(flashInfo, sizeof(flashInfo), "%lu ms 前（花 %lu ms）", flashAgo, flashDur);
+    logEvent("gamepad", "%s 超過 %lu ms 沒有送資料，當作失聯、停車；上次震動 %s、上次寫 Flash %s", SLOT_NAMES[activeSlot],
+             PAD_DATA_TIMEOUT_MS, rumbleInfo, flashInfo);
+  }
+  // 失聯後自動恢復（D21）：實測資料停住後不會自己恢復、Bluepad32 也不回報斷線 → 主動斷開，讓手把可以重連
+  if (usable && dataStalled && !disconnectRequested && now - lastDataMs > PAD_STALL_DISCONNECT_MS) {
+    disconnectRequested = true;
+    disconnectRequestMs = now;
+    logEvent("gamepad", "%s 資料停了 %lu ms 沒恢復：主動斷開，等一下按手把上的鍵重新連線", SLOT_NAMES[activeSlot],
+             now - lastDataMs);
+    active->disconnect();
+  }
+  // 斷開後一直沒收到斷線通知：藍牙那邊沒回應，只能重開機（主程式會先停車、寫 LOG）
+  if (disconnectRequested && active && !restartNeeded && now - disconnectRequestMs > PAD_DISCONNECT_WAIT_MS) {
+    restartNeeded = true;
+    logEvent("gamepad", "要求斷開 %lu ms 後藍牙仍沒回應：自動重開機", now - disconnectRequestMs);
   }
   if (usable) updateCalibration(active);
   bool ready = usable && calibration.done && !dataStalled;
@@ -338,6 +369,16 @@ const char* gamepadShortName() {
   return isUsable(active) ? SLOT_SHORT_NAMES[activeSlot] : "-";
 }
 
+bool gamepadNeedsRestart() {
+  return restartNeeded;
+}
+
+unsigned long gamepadTakeRumbleCount() {
+  unsigned long n = rumbleSentCount;
+  rumbleSentCount = 0;
+  return n;
+}
+
 unsigned long gamepadTakeUpdateCount() {
   unsigned long n = updateCount;
   updateCount = 0;
@@ -349,5 +390,10 @@ void gamepadRumble(int durationMs) {
   if (now - lastRumbleMs < RUMBLE_COOLDOWN_MS) return;
   lastRumbleMs = now;
   // Joy-Con 要先送過「開啟震動」指令才會震（連線時已由 enableJoyConVibration() 補送）
-  if (isUsable(active)) active->playDualRumble(0, durationMs, 0x80, 0x40);
+  if (isUsable(active) && !dataStalled) {
+    active->playDualRumble(0, durationMs, 0x80, 0x40);
+    rumbleSentCount++;
+    lastRumbleSentMs = now;
+    anyRumbleSent = true;
+  }
 }

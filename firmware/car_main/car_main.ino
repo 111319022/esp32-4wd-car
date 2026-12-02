@@ -28,6 +28,23 @@ unsigned long lastSnapshotMs = 0;
 unsigned long maxLoopUs = 0;
 bool prevAssistBlock = false;
 unsigned long assistBlockStartMs = 0;
+int assistStopCm = ASSIST_STOP_CM;  // 開始擋的那一刻的停車距離（擋住期間沿用，避免車速估計下降後又放行、走走停停）
+int assistSideStopCm = ASSIST_SIDE_STOP_CM;
+unsigned long lastBrakeMs = 0;
+bool lastBrakeValid = false;
+
+// 估計車速（%，正 = 前進）：馬達輸出改變後，車子要一點時間才跟上（加速、滑行）
+float estSpeedPct = 0;
+unsigned long lastSpeedMs = 0;
+
+void updateSpeedEstimate(int leftPct, int rightPct, bool brake) {
+  unsigned long now = millis();
+  float dt = static_cast<float>(now - lastSpeedMs);
+  lastSpeedMs = now;
+  float target = brake ? 0.0f : (leftPct + rightPct) / 2.0f;
+  float tau = brake ? ASSIST_SPEED_TAU_MS / 3.0f : static_cast<float>(ASSIST_SPEED_TAU_MS);
+  estSpeedPct += (target - estSpeedPct) * min(1.0f, dt / tau);
+}
 AutoState prevAutoState = AutoState::CRUISE;
 bool batteryNoticeLogged = false;
 
@@ -68,24 +85,47 @@ void rumble(int durationMs) {
   phoneRumble(durationMs);
 }
 
-// 手動模式：搖桿 → 左右輪速度（%），含防撞輔助（見 decisions.md D19）
-// 回傳 true = 這一圈要短路煞車（剛開始禁止前進的 ASSIST_BRAKE_MS 內）
+// 手動模式：搖桿 → 左右輪速度（%），含防撞輔助（見 decisions.md D19、D20）
+// 回傳 true = 這一圈要短路煞車（剛開始禁止前進的 ASSIST_BRAKE_MS 內、車子有在跑、離上次煞車超過 ASSIST_BRAKE_REARM_MS）
 bool manualDrive(const GamepadState& gp, int leftCm, int centerCm, int rightCm, int& leftPct, int& rightPct) {
   int limit = gp.boost ? SPEED_LIMIT_BOOST_PCT : SPEED_LIMIT_NORMAL_PCT;
   int throttle = gp.throttle * 100 / 512;
   int steer = gp.steer * 100 / 512;
   bool forward = throttle > 0;
 
+  // 停車距離依車速：正前幾乎停著 ASSIST_STOP_MIN_CM（12 cm）、全速 ASSIST_STOP_CM（30 cm）；
+  // 側邊 ASSIST_SIDE_STOP_CM（10 cm）～ASSIST_SIDE_STOP_MAX_CM → 慢慢開可以貼近，「真的快撞到才停」
+  float speed = constrain(estSpeedPct, 0.0f, 100.0f);
+  int stopCm = ASSIST_STOP_MIN_CM + static_cast<int>((ASSIST_STOP_CM - ASSIST_STOP_MIN_CM) * speed / 100.0f);
+  int sideStopCm = ASSIST_SIDE_STOP_CM + static_cast<int>((ASSIST_SIDE_STOP_MAX_CM - ASSIST_SIDE_STOP_CM) * speed / 100.0f);
+  if (prevAssistBlock) {
+    // 已經擋住：沿用當時的距離再多 3 cm，避免車速估計下降後又放行、在幾 ms 內擋／放來回跳
+    stopCm = assistStopCm + 3;
+    sideStopCm = assistSideStopCm + 3;
+  }
+
   // 禁止前進（可以後退、原地轉）：
   //   正前太近；或左前／右前太近、又沒有往另一邊轉（直直開車角會撞到柱子）
-  bool frontBlock = centerCm < ASSIST_STOP_CM;
-  bool leftBlock = leftCm < ASSIST_SIDE_STOP_CM && steer < ASSIST_SIDE_AWAY_PCT;     // 左前近：要往右轉才能前進
-  bool rightBlock = rightCm < ASSIST_SIDE_STOP_CM && steer > -ASSIST_SIDE_AWAY_PCT;  // 右前近：要往左轉才能前進
+  bool frontBlock = centerCm < stopCm;
+  bool leftBlock = leftCm < sideStopCm && steer < ASSIST_SIDE_AWAY_PCT;     // 左前近：要往右轉才能前進
+  bool rightBlock = rightCm < sideStopCm && steer > -ASSIST_SIDE_AWAY_PCT;  // 右前近：要往左轉才能前進
   bool assistBlock = forward && (frontBlock || leftBlock || rightBlock);
   unsigned long now = millis();
+  bool brake = false;
   if (assistBlock && !prevAssistBlock) {
     assistBlockStartMs = now;
-    logEvent("assist", "左前／正前／右前 %d／%d／%d cm，禁止前進", leftCm, centerCm, rightCm);
+    assistStopCm = stopCm;
+    assistSideStopCm = sideStopCm;
+    // 短路煞車：車子有在跑，而且離上次煞車超過 ASSIST_BRAKE_REARM_MS（避免連續急煞造成 BROWNOUT）
+    if (speed >= ASSIST_BRAKE_MIN_PCT && (!lastBrakeValid || now - lastBrakeMs >= ASSIST_BRAKE_REARM_MS)) {
+      lastBrakeMs = now;
+      lastBrakeValid = true;
+    }
+    logEvent("assist", "左前／正前／右前 %d／%d／%d cm，車速約 %d%%，禁止前進", leftCm, centerCm, rightCm,
+             static_cast<int>(speed));
+  }
+  if (assistBlock && lastBrakeValid && lastBrakeMs == assistBlockStartMs && now - assistBlockStartMs < ASSIST_BRAKE_MS) {
+    brake = true;
   }
   prevAssistBlock = assistBlock;
 
@@ -93,11 +133,17 @@ bool manualDrive(const GamepadState& gp, int leftCm, int centerCm, int rightCm, 
     throttle = 0;
     rumble(RUMBLE_WARN_MS);
   } else {
-    // 減速區：正前越近，前進油門上限越低（全速衝過來時，煞車距離和超音波更新間隔都不夠）
+    // 減速區：正前越近，前進油門上限越低（只有開很快時才會被限制）
     if (forward && centerCm < ASSIST_SLOW_CM) {
-      int cap = map(centerCm, ASSIST_STOP_CM, ASSIST_SLOW_CM, ASSIST_SLOW_MIN_PCT, 100);
+      int cap = map(constrain(centerCm, ASSIST_STOP_MIN_CM, ASSIST_SLOW_CM), ASSIST_STOP_MIN_CM, ASSIST_SLOW_CM,
+                    ASSIST_SLOW_MIN_PCT, 100);
       throttle = min(throttle, cap);
     }
+    // 側邊有還沒確認的近距離讀值：先減速，確認了下一圈就會擋
+    int pendL = sonarPendingCm(SONAR_LEFT), pendR = sonarPendingCm(SONAR_RIGHT);
+    bool pendingNear = (pendL >= 0 && pendL < sideStopCm && steer < ASSIST_SIDE_AWAY_PCT) ||
+                       (pendR >= 0 && pendR < sideStopCm && steer > -ASSIST_SIDE_AWAY_PCT);
+    if (forward && pendingNear) throttle = min(throttle, ASSIST_PENDING_CAP_PCT);
     if (min(leftCm, rightCm) < ASSIST_WARN_SIDE_CM) rumble(RUMBLE_WARN_MS);  // 側邊很近：提醒
   }
 
@@ -105,11 +151,8 @@ bool manualDrive(const GamepadState& gp, int leftCm, int centerCm, int rightCm, 
   leftPct = constrain(throttle + steer, -100, 100) * limit / 100;
   rightPct = constrain(throttle - steer, -100, 100) * limit / 100;
 
-  if (assistBlock && now - assistBlockStartMs < ASSIST_BRAKE_MS) {
-    leftPct = rightPct = 0;
-    return true;
-  }
-  return false;
+  if (brake) leftPct = rightPct = 0;
+  return brake;
 }
 
 // 電池狀態只在開機後第一次發生時記一筆（電壓在門檻附近會一直跳，每次都記會塞滿 LOG）
@@ -137,14 +180,19 @@ void logSnapshotIfDue(const GamepadState& gp, int leftCm, int centerCm, int righ
   // hz = 遙控每秒送來幾次新資料（手把太低代表藍牙不穩；手機約 20 次）；lp = 這段時間內 loop 最久跑了幾 ms
   // ph = 手機狀態（off／wifi／view／wait／lost／ok，見 phone.h）
   // ne = 左前／正前／右前 這段時間各有幾次沒收到回波（正前約 16 次／秒、左右前約 8 次／秒；很高 = 回音常彈開或模組不良）
+  // esc = 開機以來自動模式因為在同一區打轉而脫困幾次（D20 行為記憶）
+  // gh = 各顆被擋掉的假回音次數（突然變近、下一次沒證實；很高 = 超音波歪了照到輪子／地板，或互相干擾）
+  // rb = 這段時間送了幾次震動給手把；fw = 這段時間單次寫 Flash 最久幾 ms（D21：找手把資料停住的原因）
   unsigned long padCount = gamepadTakeUpdateCount();
   unsigned long phoneCount = phoneTakeUpdateCount();
   unsigned long hz = (gamepadPresent() ? padCount : phoneCount) * 1000 / max(elapsed, 1UL);
-  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu ph=%s ne=%lu/%lu/%lu", gp.connected,
+  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu ph=%s ne=%lu/%lu/%lu gh=%lu/%lu/%lu esc=%lu rb=%lu fw=%lu",
+              gp.connected,
               inputName(), mode == DriveMode::AUTO ? "AUTO" : "MAN", autopilotStateName(), gp.throttle, gp.steer,
               gp.boost, leftPct, rightPct, leftCm, centerCm, rightCm, batteryVolts(), hz, maxLoopUs / 1000,
               phoneStatusName(), sonarTakeDropouts(SONAR_LEFT), sonarTakeDropouts(SONAR_CENTER),
-              sonarTakeDropouts(SONAR_RIGHT));
+              sonarTakeDropouts(SONAR_RIGHT), sonarTakeGhosts(SONAR_LEFT), sonarTakeGhosts(SONAR_CENTER),
+              sonarTakeGhosts(SONAR_RIGHT), autopilotEscapeCount(), gamepadTakeRumbleCount(), logTakeMaxFlashWriteMs());
   maxLoopUs = 0;
 }
 
@@ -166,6 +214,13 @@ void sendPhoneStatus(const GamepadState& gp, int leftCm, int centerCm, int right
 void loop() {
   unsigned long loopStartUs = micros();
   gamepadUpdate();
+  if (gamepadNeedsRestart()) {
+    // 手把資料停住、斷開也沒回應（藍牙卡住，D21）：停車、把 LOG 寫進 Flash，再重開機恢復
+    motorsStop();
+    logFlushAll();
+    Serial.flush();
+    ESP.restart();
+  }
   // 手把和手機互斥（D18）：手把在線 → 關 WiFi（或手機只能看 LOG）；
   // 手機連在熱點上 → 暫停搜尋手把（藍牙搜尋會佔用天線，網頁會打不開）
   phoneSetGamepadPresent(gamepadPresent());
@@ -192,6 +247,7 @@ void loop() {
     prevAssistBlock = false;
     motorsStop();
     extrasOff();
+    updateSpeedEstimate(0, 0, false);
   } else {
     if (gp.modeTogglePressed) {
       mode = (mode == DriveMode::MANUAL) ? DriveMode::AUTO : DriveMode::MANUAL;
@@ -227,6 +283,7 @@ void loop() {
     } else {
       motorsSetPercent(leftPct, rightPct);
     }
+    updateSpeedEstimate(leftPct, rightPct, brake);
     extrasUpdate(gp.lightTogglePressed, gp.hornHeld, leftPct == 0 && rightPct == 0, leftPct < 0 && rightPct < 0);
   }
 

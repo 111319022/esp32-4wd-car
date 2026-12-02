@@ -30,6 +30,15 @@ void logUpdate(bool vehicleStopped);
 // 正在把 LOG 送到電腦：主程式要停車，並暫停其他序列埠輸出（不然會混進 LOG 裡）
 bool logDumping();
 
+// 把 RAM 暫存全部寫進 Flash（會卡住數十～數百 ms）：只在重開機前、車子已經停住時用
+void logFlushAll();
+
+// 上一次寫 Flash 是多久以前、花了多久（ms）；還沒寫過回傳 false（給失聯 LOG 對照用，D21）
+bool logLastFlashWrite(unsigned long& agoMs, unsigned long& durationMs);
+
+// 從上次呼叫到現在，單次寫 Flash 最久花了幾 ms（給快照的 fw= 欄位）
+unsigned long logTakeMaxFlashWriteMs();
+
 // 每記一行（事件或快照）就呼叫一次，給手機網頁即時顯示（phone.cpp 註冊）
 // line 的格式和 Flash LOG 相同，不含換行；不論 FEATURE_FLASH_LOG 有沒有開都會通知
 typedef void (*LogListener)(const char* line);

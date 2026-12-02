@@ -25,6 +25,12 @@ const char* gamepadShortName();
 // 從上次呼叫到現在，手把送來幾次新資料（給 LOG 算每秒更新次數，用來抓延遲）
 unsigned long gamepadTakeUpdateCount();
 
+// 從上次呼叫到現在，送了幾次震動指令給手把（給快照的 rb= 欄位，D21 除錯用）
+unsigned long gamepadTakeRumbleCount();
+
+// 手把資料停住、主動斷開後藍牙仍沒回應（D21）：主程式要停車、寫 LOG，然後重開機
+bool gamepadNeedsRestart();
+
 void gamepadBegin();
 
 // 有手把在線（連上就算，包含還在歸零）；主程式用來決定要用手把還是手機（D18）

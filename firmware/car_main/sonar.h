@@ -9,9 +9,17 @@ void sonarBegin();
 // 量測時會阻塞最多 SONAR_TIMEOUT_US（約 20 ms）
 bool sonarUpdate();
 
-// 最近一次量到的距離（cm）。沒收到回波時：剛剛（SONAR_DROPOUT_HOLD_MS 內）量到近的東西就沿用那個距離，
+// 最近一次量到的距離（cm）。左前、右前突然變近很多（> SONAR_JUMP_CM）的讀值，要 SONAR_CONFIRM_WINDOW_MS 內
+// 同一顆再量到一次才採用（擋假回音）；正前不做確認。
+// 沒收到回波時：剛剛（SONAR_DROPOUT_HOLD_MS 內）量到近的東西就沿用那個距離，
 // 否則是 SONAR_MAX_CM
 int sonarCm(SonarId id);
 
 // 從上次呼叫到現在，這顆有幾次沒收到回波（給 LOG 快照用，呼叫後歸零）
 unsigned long sonarTakeDropouts(SonarId id);
+
+// 左前、右前「突然變近、還在等確認」的讀值（cm）；沒有就是 -1。防撞輔助拿來先減速（可能是真的障礙物）
+int sonarPendingCm(SonarId id);
+
+// 從上次呼叫到現在，這顆有幾次「突然變近、但沒被證實」的假回音被擋掉（正前永遠是 0）（給 LOG 快照用，呼叫後歸零）
+unsigned long sonarTakeGhosts(SonarId id);

@@ -69,6 +69,11 @@ constexpr int STICK_FULL_TRAVEL_STANDARD = 480;  // 大手把（Switch Pro、Xbo
 // Switch 手把（Joy-Con、Switch Pro）連線時會持續送資料（約 60 次／秒）。超過這麼久沒收到新資料，
 // 就當作手把失聯、停車（2026-11-25 實測：手把資料停了 70 秒，Bluepad32 卻沒有回報斷線）
 constexpr unsigned long PAD_DATA_TIMEOUT_MS = 500;
+// 失聯後自動恢復（D21）：2026-12-02 實測右 Joy-Con 停車時資料突然停住、之後再也沒恢復，Bluepad32 也一直
+// 回報已連線 → 整台不能控制，只能關電。資料停了這麼久還沒恢復，就主動斷開手把，讓它可以重新連線
+constexpr unsigned long PAD_STALL_DISCONNECT_MS = 1500;
+// 要求斷開後過了這麼久，Bluepad32 還是回報已連線（藍牙沒有回應）→ 把 LOG 寫進 Flash 後自動重開機（車子本來就停著）
+constexpr unsigned long PAD_DISCONNECT_WAIT_MS = 3000;
 // 連線時自動歸零：手把連上後取這段時間的平均當中心點，歸零完成前車子不會動
 constexpr unsigned long STICK_CENTER_SAMPLE_MS = 500;
 constexpr int STICK_CENTER_MAX_SPREAD = 40;   // 取樣期間變化超過這個值 → 判定搖桿在動，重新取樣
@@ -83,13 +88,23 @@ constexpr bool JOYCON_RIGHT_STEER_INVERTED = false;     // 右 Joy-Con 往右推
 // ===== 防撞輔助（手動模式）=====
 // 2026-12-01 改版（見 decisions.md D19）：以前只在正前 < 25 cm 時把油門歸零（馬達滑行），
 // 實測車子還是撞上去——主因是超音波常漏回音（見下方 SONAR_DROPOUT_HOLD_MS），其次是全速滑行停不住
-constexpr int ASSIST_STOP_CM = 25;       // 正前方小於此距離：禁止前進
-constexpr int ASSIST_SLOW_CM = 70;       // 正前方小於此距離：開始限制前進速度，越近越慢
-constexpr int ASSIST_SLOW_MIN_PCT = 35;  // 到 ASSIST_STOP_CM 時前進油門最多剩這麼多 %（太低 TT 馬達會轉不動）
-constexpr int ASSIST_SIDE_STOP_CM = 15;  // 左前／右前小於此距離：除非往另一邊轉，否則禁止前進（車角會撞柱子）
+// 2026-12-01 第二版（使用者：「要真的快撞到才停」，路中間常誤停）：停車距離依車速，側邊門檻降到 10 cm
+constexpr int ASSIST_STOP_CM = 30;       // 全速（100%）時，正前方小於此距離就禁止前進（D20 第一版 25 太晚，第三次 LOG 撞上 → 30）
+constexpr int ASSIST_STOP_MIN_CM = 12;   // 幾乎停著時的停車距離；中間依估計車速線性內插
+constexpr int ASSIST_SLOW_CM = 60;       // 正前方小於此距離：限制前進速度，越近越慢（只影響開很快的時候；D20 第一版 45 → 60）
+constexpr int ASSIST_SLOW_MIN_PCT = 30;  // 到 ASSIST_STOP_MIN_CM 時前進油門最多剩這麼多 %（太低 TT 馬達會轉不動）
+constexpr unsigned long ASSIST_SPEED_TAU_MS = 300;  // 估計車速：輸出改變後，車速大約這麼久跟上（TT 馬達加速＋滑行）
+constexpr int ASSIST_SIDE_STOP_CM = 10;  // 幾乎停著時，左前／右前小於此距離：除非往另一邊轉，否則禁止前進（超音波要連續兩次量到，見 SONAR_JUMP_CM）
+constexpr int ASSIST_SIDE_STOP_MAX_CM = 20;  // 全速時的側邊距離（中間依估計車速內插；全速只看 10 cm 車角會先撞到）
 constexpr int ASSIST_SIDE_AWAY_PCT = 20; // 「往另一邊轉」：轉向量至少要這麼多 %
+// 左前／右前有「還在等確認」的近距離讀值（可能是假回音、也可能是剛出現的柱子）：先把前進油門限制在這個 %，
+// 確認了才擋。假回音只會讓車子頓一下，不會停；真的柱子則是減速後才撞到門檻
+constexpr int ASSIST_PENDING_CAP_PCT = 40;
 constexpr int ASSIST_WARN_SIDE_CM = 10;  // 左前／右前小於此距離：震動提醒
 constexpr unsigned long ASSIST_BRAKE_MS = 150;  // 開始禁止前進時，先短路煞車這麼久（L298N 兩腳同為 HIGH），比滑行停得快
+constexpr int ASSIST_BRAKE_MIN_PCT = 40;  // 估計車速低於這個 % 就不煞車（慢慢靠近時不用急煞）
+// 兩次短路煞車至少間隔這麼久（第三次 LOG：擋住／放行在幾 ms 內來回跳，每次都重新煞車，之後 BROWNOUT 重開機）
+constexpr unsigned long ASSIST_BRAKE_REARM_MS = 1000;
 constexpr int RUMBLE_WARN_MS = 200;
 constexpr int RUMBLE_COOLDOWN_MS = 600;  // 兩次震動之間至少間隔
 
@@ -102,6 +117,13 @@ constexpr int SONAR_MAX_CM = 300;                   // 沒收到回波時回報�
 // 就沿用那個距離。調太長 → 轉開之後要多等一下才會恢復直行
 constexpr unsigned long SONAR_DROPOUT_HOLD_MS = 400;
 constexpr int SONAR_HOLD_MAX_CM = 150;
+// 假回音確認（只用在左前、右前）：讀值比目前距離突然近超過 SONAR_JUMP_CM，要 SONAR_CONFIRM_WINDOW_MS 內同一顆
+// 再量到（差 SONAR_CONFIRM_TOL_CM 以內）才採用，中間漏回音沒關係。
+// 2026-12-01 第二次 LOG：沒固定好的超音波常單獨讀到 9～13 cm（照到輪子、地板或別顆的殘響）→ 路中誤停、自動一直後退。
+// 正前不做確認：第三次 LOG 正前漏回音很多，要確認反而讓真的障礙物到 7～13 cm 才擋（D20 第一版的錯誤）
+constexpr int SONAR_JUMP_CM = 25;
+constexpr int SONAR_CONFIRM_TOL_CM = 15;
+constexpr unsigned long SONAR_CONFIRM_WINDOW_MS = 400;
 
 // ===== 自動避障（距離單位 cm、速度單位 %；邏輯見 autopilot.cpp、decisions.md D19）=====
 // 2026-12-01 改版：用 tools/autopilot_sim 模擬調過，實車還要再調
@@ -131,6 +153,12 @@ constexpr unsigned long AUTO_STUCK_TURN_MS = 900;     // 卡住時至少轉這�
 constexpr unsigned long AUTO_NO_PROGRESS_MS = 1500;
 constexpr int AUTO_NO_PROGRESS_CM = 4;
 constexpr int AUTO_NO_PROGRESS_MAX_CM = 150;
+// 行為記憶（D20，2026-12-01）：記住最近幾次轉向，AUTO_LOOP_WINDOW_MS 內轉了 AUTO_LOOP_TURNS 次以上 = 在同一區打轉
+// → 往最近比較少轉的那邊轉約 AUTO_ESCAPE_TURN_MS（隨機 0.7～1.3 倍）離開
+constexpr int AUTO_MEMORY_SIZE = 16;
+constexpr unsigned long AUTO_LOOP_WINDOW_MS = 12000;
+constexpr int AUTO_LOOP_TURNS = 5;
+constexpr unsigned long AUTO_ESCAPE_TURN_MS = 1000;
 
 // ===== 電池（2S 18650：滿電 8.4 V）=====
 constexpr float BATTERY_DIVIDER_RATIO = 3.0f;  // (20k + 10k) / 10k

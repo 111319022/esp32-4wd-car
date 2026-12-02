@@ -53,7 +53,7 @@ const $=id=>document.getElementById(id);
 let ws=null,cfg={stop:25,side:10,iv:50},ctl=false,boost=false,T=0,S=0,timer=null,paused=false,lastMsg=0,vt=null,padName=0;
 const MAXL=1500,DEAD=0.08,lines=[];
 const PH={off:"WiFi 關閉",wifi:"—",view:"只看 LOG",wait:"放開搖桿後才能開",lost:"失聯，已停車",ok:"遙控中"};
-const AUTO={CRUISE:"直行",BACKUP:"後退",TURN:"轉向"};
+const AUTO={CRUISE:"直行",BACKUP:"後退",TURN:"轉向",ESCAPE:"脫困"};
 function setConn(t,c){const e=$("conn");e.textContent=t;e.className="chip "+c}
 function connect(){
  setConn("連線中…","warn");

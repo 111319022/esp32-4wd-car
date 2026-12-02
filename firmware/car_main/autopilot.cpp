@@ -16,6 +16,11 @@
 // 轉向方向：往比較空的一邊；但剛轉過（AUTO_TURN_MEMORY_MS 內）就沿用上次方向，避免在角落左右來回
 // 卡住：AUTO_STUCK_WINDOW_MS 內後退 AUTO_STUCK_BACKUPS 次，或直行時三個距離 AUTO_NO_PROGRESS_MS 都沒變（車子沒在動）
 //   → 後退後至少轉 AUTO_STUCK_TURN_MS（約半圈）
+//
+// 行為記憶（D20）：記住最近 AUTO_MEMORY_SIZE 次轉向的時間和方向。AUTO_LOOP_WINDOW_MS 內轉了 AUTO_LOOP_TURNS 次以上
+// = 在同一區打轉 → ESCAPE：往「最近比較少轉的那一邊」轉大約半圈（時間加一點隨機，打破固定的繞圈路線），
+// 然後清掉記憶重新開始。車子沒有陀螺儀、編碼器，不知道自己的位置和方向，所以記的是「做過什麼」而不是「去過哪裡」；
+// 之後加 MPU6050 陀螺儀，就能改成記「哪些方向被擋住過」（見 decisions.md D20）
 
 namespace {
 
@@ -29,6 +34,15 @@ unsigned long lastTurnEndMs = 0;
 bool hasTurned = false;
 unsigned long backupTimes[AUTO_STUCK_BACKUPS] = {};
 int backupIndex = 0;
+struct Maneuver {
+  unsigned long ms;
+  int dir;  // +1 右轉、-1 左轉
+};
+Maneuver memory[AUTO_MEMORY_SIZE] = {};
+int memoryCount = 0;
+int memoryHead = 0;
+unsigned long escapeCount = 0;
+
 int progressRefCm[3] = {0, 0, 0};  // 沒在前進的偵測：直行時三個距離的參考值與時間
 unsigned long progressRefMs = 0;
 
@@ -87,8 +101,44 @@ void enterCruise(int leftCm, int centerCm, int rightCm) {
   enter(AutoState::CRUISE);
 }
 
+void clearMemory() {
+  memoryCount = 0;
+  memoryHead = 0;
+}
+
+void remember(int dir) {
+  memory[memoryHead] = {millis(), dir};
+  memoryHead = (memoryHead + 1) % AUTO_MEMORY_SIZE;
+  if (memoryCount < AUTO_MEMORY_SIZE) memoryCount++;
+}
+
+// 最近 AUTO_LOOP_WINDOW_MS 內轉了幾次；net = 右轉次數 − 左轉次數
+int recentTurns(int& net) {
+  unsigned long now = millis();
+  int n = 0;
+  net = 0;
+  for (int k = 0; k < memoryCount; k++) {
+    const Maneuver& m = memory[k];
+    if (now - m.ms > AUTO_LOOP_WINDOW_MS) continue;
+    n++;
+    net += m.dir;
+  }
+  return n;
+}
+
+// 開始轉向：記下來；最近轉太多次 → 改成 ESCAPE（往比較少轉的那邊轉約半圈）
 void startTurn() {
   clearSeen = false;
+  remember(turnDir);
+  int net = 0;
+  if (recentTurns(net) >= AUTO_LOOP_TURNS) {
+    turnDir = net > 0 ? -1 : (net < 0 ? 1 : -turnDir);
+    turnMinMs = AUTO_ESCAPE_TURN_MS * (70 + random(61)) / 100;  // 0.7～1.3 倍，每次轉的角度不一樣
+    escapeCount++;
+    clearMemory();
+    enter(AutoState::ESCAPE);
+    return;
+  }
   enter(AutoState::TURN);
 }
 
@@ -98,6 +148,7 @@ void autopilotReset() {
   turnMinMs = AUTO_TURN_MIN_MS;
   hasTurned = false;
   for (int i = 0; i < AUTO_STUCK_BACKUPS; i++) backupTimes[i] = 0;
+  clearMemory();
   enterCruise(SONAR_MAX_CM, SONAR_MAX_CM, SONAR_MAX_CM);
 }
 
@@ -113,7 +164,8 @@ void autopilotStep(int leftCm, int centerCm, int rightCm, int& leftPct, int& rig
       if (elapsed >= AUTO_BACKUP_MS) startTurn();
       return;
 
-    case AutoState::TURN: {
+    case AutoState::TURN:
+    case AutoState::ESCAPE: {
       leftPct = turnDir * AUTO_TURN_PCT;
       rightPct = -turnDir * AUTO_TURN_PCT;
       bool clear = centerCm > AUTO_FRONT_CM + AUTO_CLEAR_MARGIN_CM && leftCm > AUTO_SIDE_CLEAR_CM &&
@@ -172,6 +224,10 @@ void autopilotStep(int leftCm, int centerCm, int rightCm, int& leftPct, int& rig
   }
 }
 
+unsigned long autopilotEscapeCount() {
+  return escapeCount;
+}
+
 AutoState autopilotState() {
   return state;
 }
@@ -184,6 +240,8 @@ const char* autopilotStateName() {
       return "BACKUP";
     case AutoState::TURN:
       return "TURN";
+    case AutoState::ESCAPE:
+      return "ESCAPE";
   }
   return "?";
 }

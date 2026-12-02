@@ -9,6 +9,7 @@ using std::max;
 using std::min;
 
 unsigned long millis();  // 由 sim.cpp 提供（模擬時間）
+long random(long howBig);  // 由 sim.cpp 提供（固定種子，結果可重現）
 
 inline long map(long x, long inMin, long inMax, long outMin, long outMax) {
   return (x - inMin) * (outMax - outMin) / (inMax - inMin) + outMin;

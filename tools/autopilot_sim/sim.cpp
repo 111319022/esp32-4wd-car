@@ -7,8 +7,10 @@
 //   c++ -std=c++17 -O2 -Itools/autopilot_sim/stub -Ifirmware/car_main \
 //       tools/autopilot_sim/sim.cpp firmware/car_main/autopilot.cpp -o /tmp/autopilot_sim
 //   /tmp/autopilot_sim                 # 自動避障：50 個隨機場地 × 2 分鐘
-//   /tmp/autopilot_sim --manual        # 手動模式：全速直衝牆／柱子，看防撞輔助停不停得住
-//   /tmp/autopilot_sim --hold 0 --order old   # 模擬舊版超音波（沒有漏回音保持、三顆輪流）
+//   /tmp/autopilot_sim --manual        # 手動模式：全速直衝、空曠處誤停、慢慢靠近停在多遠
+//   /tmp/autopilot_sim --manual-logic d19     # 同上，但用 D19 版（或 old = D19 以前）的手動防撞比較
+//   /tmp/autopilot_sim --hold 0 --order old --noconfirm   # 模擬舊版超音波（沒有漏回音保持、三顆輪流、沒有假回音確認）
+//   /tmp/autopilot_sim --ghost 0.1     # 假回音機率改 10%（超音波沒固定好時很多）
 //   /tmp/autopilot_sim --trace 3       # 印出第 3 個場地的逐步紀錄（可貼到試算表畫軌跡）
 //
 // 模型都是估計值（車速、慣性、超音波漏回音的機率），只能拿來「比較」參數好壞，最後以實車 LOG 為準。
@@ -43,6 +45,8 @@ constexpr double kBeamHalfDeg = 15.0;    // 超音波波束半角
 double kSpecularDeg = 12.0;              // 入射角小於這個才有回音（斜面會把聲波彈開）；--specular 可改
 constexpr double kPillarMaxCm = 120.0;   // 細柱子回音弱，超過這個距離量不到
 double kRandomDropout = 0.08;            // 其他原因的隨機漏回音機率；--dropout 可改
+double kGhost = 0.04;                    // 左前、右前的假回音機率：量到 8～13 cm 的假距離（超音波歪了照到輪子、地板）；--ghost 可改
+double kGhostCenter = 0.005;             // 正前的假回音機率（實車 LOG 的假回音幾乎都在左右前）；--ghost-center 可改
 constexpr double kPi = 3.14159265358979;
 
 struct Circle {
@@ -216,15 +220,24 @@ bool stepCar(const World& w, Car& c, int leftPct, int rightPct, bool brake) {
   return true;
 }
 
-// ===== 超音波排程與漏回音保持（對應 sonar.cpp）=====
+// ===== 超音波排程、假回音確認、漏回音保持（對應 sonar.cpp）=====
 struct Sonar {
   bool newOrder = true;
+  bool confirm = true;  // 假回音確認（SONAR_JUMP_CM）；--noconfirm 關掉
   unsigned long holdMs = SONAR_DROPOUT_HOLD_MS;
   int dist[3] = {SONAR_MAX_CM, SONAR_MAX_CM, SONAR_MAX_CM};
   int lastValid[3] = {SONAR_MAX_CM, SONAR_MAX_CM, SONAR_MAX_CM};
   unsigned long lastValidMs[3] = {0, 0, 0};
+  int pending[3] = {-1, -1, -1};
+  unsigned long pendingMs[3] = {0, 0, 0};
   int idx = 0;
   unsigned long lastPing = 0;
+
+  void accept(int i, int cm) {
+    dist[i] = lastValid[i] = cm;
+    lastValidMs[i] = simMs;
+    pending[i] = -1;
+  }
 
   void update(const World& w, const Car& c) {
     if (simMs - lastPing < static_cast<unsigned long>(SONAR_INTERVAL_MS)) return;
@@ -237,10 +250,19 @@ struct Sonar {
     double cs = std::cos(c.th), sn = std::sin(c.th);
     double sx = c.x + kCarLen / 2 * cs - kSide[i] * sn, sy = c.y + kCarLen / 2 * sn + kSide[i] * cs;
     int cm = pingSonar(w, sx, sy, c.th + kAngle[i] * kPi / 180);
+    if (urand() < (i == 1 ? kGhostCenter : kGhost)) cm = 8 + static_cast<int>(urand() * 6);
     if (cm >= 0) {
-      dist[i] = lastValid[i] = cm;
-      lastValidMs[i] = simMs;
+      bool needConfirm = confirm && i != 1 && cm < dist[i] - SONAR_JUMP_CM;  // 正前（i = 1）不確認
+      bool confirmed = pending[i] >= 0 && simMs - pendingMs[i] <= SONAR_CONFIRM_WINDOW_MS &&
+                       std::abs(cm - pending[i]) <= SONAR_CONFIRM_TOL_CM;
+      if (!needConfirm || confirmed) {
+        accept(i, cm);
+      } else {
+        pending[i] = cm;
+        pendingMs[i] = simMs;
+      }
     } else {
+      if (pending[i] >= 0 && simMs - pendingMs[i] > SONAR_CONFIRM_WINDOW_MS) pending[i] = -1;
       bool recentNear = lastValid[i] < SONAR_HOLD_MAX_CM && simMs - lastValidMs[i] < holdMs;
       dist[i] = (holdMs > 0 && recentNear) ? lastValid[i] : SONAR_MAX_CM;
     }
@@ -271,6 +293,7 @@ struct AutoResult {
   int collisions = 0;
   double distance = 0;
   double stuckSec = 0;  // 貼著障礙物的時間
+  double coverage = 0;  // 走過的面積比例（20 cm 方格；越高 = 越少在同一區打轉）
 };
 
 AutoResult runAuto(int seed, Sonar sonarTemplate, double seconds, bool trace) {
@@ -282,6 +305,9 @@ AutoResult runAuto(int seed, Sonar sonarTemplate, double seconds, bool trace) {
   autopilotReset();
   AutoResult r;
   bool wasHit = false;
+  constexpr double kCell = 20;
+  int gw = static_cast<int>(w.w / kCell) + 1, gh = static_cast<int>(w.h / kCell) + 1;
+  std::vector<char> visited(gw * gh, 0);
   if (trace) std::printf("t_ms,x,y,heading_deg,state,dl,dc,dr,ol,or,hit\n");
   for (int n = 0; n < static_cast<int>(seconds / kDt); n++) {
     simMs += static_cast<unsigned long>(kDt * 1000);
@@ -294,10 +320,15 @@ AutoResult runAuto(int seed, Sonar sonarTemplate, double seconds, bool trace) {
     if (hit && !wasHit) r.collisions++;
     if (hit) r.stuckSec += kDt;
     wasHit = hit;
+    int gx = static_cast<int>(c.x / kCell), gy = static_cast<int>(c.y / kCell);
+    if (gx >= 0 && gy >= 0 && gx < gw && gy < gh) visited[gy * gw + gx] = 1;
     if (trace && n % 5 == 0)
       std::printf("%lu,%.1f,%.1f,%.0f,%s,%d,%d,%d,%d,%d,%d\n", simMs, c.x, c.y, c.th * 180 / kPi, autopilotStateName(),
                   s.dist[0], s.dist[1], s.dist[2], l, rr, hit);
   }
+  int n = 0;
+  for (char v : visited) n += v;
+  r.coverage = static_cast<double>(n) / visited.size();
   return r;
 }
 
@@ -309,33 +340,118 @@ struct ManualOut {
 
 bool prevBlock = false;
 unsigned long blockStart = 0;
+int latchedStop = 0, latchedSide = 0;
+unsigned long lastBrake = 0;
+bool lastBrakeValid = false;
+double estSpeed = 0;  // 對應 car_main.ino 的 estSpeedPct
+int blockEvents = 0;
+
+void resetManual() {
+  prevBlock = false;
+  lastBrakeValid = false;
+  estSpeed = 0;
+  blockEvents = 0;
+}
+
+// 目前版本（D20）：停車距離依車速（正前 ASSIST_STOP_MIN_CM～ASSIST_STOP_CM、側邊 10～ASSIST_SIDE_STOP_MAX_CM）、減速區 ASSIST_SLOW_CM
+int pendL = -1, pendR = -1;  // 由 manualStep 從 Sonar 帶進來（對應 sonarPendingCm）
 
 ManualOut manualNew(int throttle, int steer, int dl, int dc, int dr, int limit) {
   bool forward = throttle > 0;
-  bool block = forward && (dc < ASSIST_STOP_CM || (dl < ASSIST_SIDE_STOP_CM && steer < ASSIST_SIDE_AWAY_PCT) ||
-                           (dr < ASSIST_SIDE_STOP_CM && steer > -ASSIST_SIDE_AWAY_PCT));
-  if (block && !prevBlock) blockStart = simMs;
+  double speed = std::max(0.0, std::min(100.0, estSpeed));
+  int stopCm = ASSIST_STOP_MIN_CM + static_cast<int>((ASSIST_STOP_CM - ASSIST_STOP_MIN_CM) * speed / 100);
+  int sideStop = ASSIST_SIDE_STOP_CM + static_cast<int>((ASSIST_SIDE_STOP_MAX_CM - ASSIST_SIDE_STOP_CM) * speed / 100);
+  if (prevBlock) {
+    stopCm = latchedStop + 3;
+    sideStop = latchedSide + 3;
+  }
+  bool block = forward && (dc < stopCm || (dl < sideStop && steer < ASSIST_SIDE_AWAY_PCT) ||
+                           (dr < sideStop && steer > -ASSIST_SIDE_AWAY_PCT));
+  if (block && !prevBlock) {
+    blockStart = simMs;
+    latchedStop = stopCm;
+    latchedSide = sideStop;
+    blockEvents++;
+    if (speed >= ASSIST_BRAKE_MIN_PCT && (!lastBrakeValid || simMs - lastBrake >= ASSIST_BRAKE_REARM_MS)) {
+      lastBrake = simMs;
+      lastBrakeValid = true;
+    }
+  }
+  bool brake = block && lastBrakeValid && lastBrake == blockStart && simMs - blockStart < ASSIST_BRAKE_MS;
   prevBlock = block;
   if (block) {
     throttle = 0;
   } else if (forward && dc < ASSIST_SLOW_CM) {
-    throttle = std::min<int>(throttle, map(dc, ASSIST_STOP_CM, ASSIST_SLOW_CM, ASSIST_SLOW_MIN_PCT, 100));
+    int d = constrain(dc, ASSIST_STOP_MIN_CM, ASSIST_SLOW_CM);
+    throttle = std::min<int>(throttle, map(d, ASSIST_STOP_MIN_CM, ASSIST_SLOW_CM, ASSIST_SLOW_MIN_PCT, 100));
+  }
+  if (!block && forward && ((pendL >= 0 && pendL < sideStop && steer < ASSIST_SIDE_AWAY_PCT) ||
+                            (pendR >= 0 && pendR < sideStop && steer > -ASSIST_SIDE_AWAY_PCT))) {
+    throttle = std::min(throttle, ASSIST_PENDING_CAP_PCT);
+  }
+  ManualOut o{constrain(throttle + steer, -100, 100) * limit / 100, constrain(throttle - steer, -100, 100) * limit / 100,
+              brake};
+  if (brake) o.l = o.r = 0;
+  return o;
+}
+
+// D19 版（2026-12-01 第一版）：正前固定 25 cm、側邊 15 cm、減速區 70 cm
+ManualOut manualD19(int throttle, int steer, int dl, int dc, int dr, int limit) {
+  bool forward = throttle > 0;
+  bool block = forward && (dc < 25 || (dl < 15 && steer < 20) || (dr < 15 && steer > -20));
+  if (block && !prevBlock) {
+    blockStart = simMs;
+    blockEvents++;
+  }
+  prevBlock = block;
+  if (block) {
+    throttle = 0;
+  } else if (forward && dc < 70) {
+    throttle = std::min<int>(throttle, map(dc, 25, 70, 35, 100));
   }
   ManualOut o{constrain(throttle + steer, -100, 100) * limit / 100, constrain(throttle - steer, -100, 100) * limit / 100,
               false};
-  if (block && simMs - blockStart < ASSIST_BRAKE_MS) o = {0, 0, true};
+  if (block && simMs - blockStart < 150) o = {0, 0, true};
   return o;
 }
 
 // 舊版（2026-12-01 以前）：只看正前 < 25 cm，油門歸零後滑行
 ManualOut manualOld(int throttle, int steer, int, int dc, int, int limit) {
-  if (dc < 25 && throttle > 0) throttle = 0;
+  bool block = dc < 25 && throttle > 0;
+  if (block && !prevBlock) blockEvents++;
+  prevBlock = block;
+  if (block) throttle = 0;
   return {constrain(throttle + steer, -100, 100) * limit / 100, constrain(throttle - steer, -100, 100) * limit / 100,
           false};
 }
 
-// 全速直衝牆或柱子（不轉向），每種情況跑 20 次（漏回音是隨機的），看撞到幾次
-void runManual(bool useNew, Sonar sonarTemplate) {
+void updateSpeed(const ManualOut& o) {
+  double target = o.brake ? 0 : (o.l + o.r) / 2.0;
+  double tau = o.brake ? ASSIST_SPEED_TAU_MS / 3.0 : ASSIST_SPEED_TAU_MS;
+  estSpeed += (target - estSpeed) * std::min(1.0, 10.0 / tau);
+}
+
+enum class Logic { OLD, D19, NEW };
+
+ManualOut manualStep(Logic logic, int throttle, int steer, const Sonar& s, int limit) {
+  auto pend = [&](int i) {
+    return (s.pending[i] >= 0 && simMs - s.pendingMs[i] <= SONAR_CONFIRM_WINDOW_MS) ? s.pending[i] : -1;
+  };
+  pendL = pend(0);
+  pendR = pend(2);
+  ManualOut o = logic == Logic::NEW   ? manualNew(throttle, steer, s.dist[0], s.dist[1], s.dist[2], limit)
+                : logic == Logic::D19 ? manualD19(throttle, steer, s.dist[0], s.dist[1], s.dist[2], limit)
+                                      : manualOld(throttle, steer, s.dist[0], s.dist[1], s.dist[2], limit);
+  updateSpeed(o);
+  return o;
+}
+
+// 手動模式三項測試：
+//   1. 全速直衝牆或柱子（不轉向），每種情況 20 次（漏回音、假回音是隨機的），看撞到幾次
+//   2. 空曠場地平常速度直線開 12 秒，前方 10 m 內什麼都沒有：被擋下幾次（= 路中間誤停）
+//   3. 用 35% 油門慢慢開向牆：最後停在離牆多遠（越近 = 越「真的快撞到才停」）
+void runManual(Logic logic, Sonar sonarTemplate) {
+  const char* logicName = logic == Logic::NEW ? "目前版本" : (logic == Logic::D19 ? "D19 版" : "D19 以前");
   struct Case {
     std::string name;
     World w;
@@ -361,24 +477,24 @@ void runManual(bool useNew, Sonar sonarTemplate) {
     cases.push_back({name, w, Car{150, 300, 0}});
   }
 
+  constexpr int kTrials = 20;
   int total = 0, crashes = 0;
+  std::printf("1. 全速直衝（%s）\n", logicName);
   for (auto& cs : cases) {
     for (int boost = 0; boost <= 1; boost++) {
       int limit = boost ? SPEED_LIMIT_BOOST_PCT : SPEED_LIMIT_NORMAL_PCT;
       int crashTrials = 0;
-      constexpr int kTrials = 20;
       for (int trial = 0; trial < kTrials; trial++) {
         rng.seed(trial * 31 + boost);
         Car c = cs.start;
         Sonar s = sonarTemplate;
         simMs = 1000;
-        prevBlock = false;
+        resetManual();
         bool hit = false;
         for (int n = 0; n < 600 && !hit; n++) {  // 6 秒
           simMs += 10;
           s.update(cs.w, c);
-          ManualOut o = useNew ? manualNew(100, 0, s.dist[0], s.dist[1], s.dist[2], limit)
-                               : manualOld(100, 0, s.dist[0], s.dist[1], s.dist[2], limit);
+          ManualOut o = manualStep(logic, 100, 0, s, limit);
           hit = stepCar(cs.w, c, o.l, o.r, o.brake);
         }
         if (hit) crashTrials++;
@@ -388,7 +504,58 @@ void runManual(bool useNew, Sonar sonarTemplate) {
       std::printf("  %-28s %s：撞到 %2d／%d 次\n", cs.name.c_str(), boost ? "加速 100%" : "平常  85%", crashTrials, kTrials);
     }
   }
-  std::printf("手動防撞（%s）：共撞到 %d／%d 次\n", useNew ? "新版" : "舊版", crashes, total);
+  std::printf("  → 共撞到 %d／%d 次\n", crashes, total);
+
+  // 2. 空曠場地誤停
+  int falseStops = 0;
+  World open;
+  open.w = 2000;
+  open.h = 600;
+  for (int trial = 0; trial < kTrials; trial++) {
+    rng.seed(trial * 97 + 5);
+    Car c{100, 300, 0};
+    Sonar s = sonarTemplate;
+    simMs = 1000;
+    resetManual();
+    for (int n = 0; n < 1200; n++) {  // 12 秒
+      simMs += 10;
+      s.update(open, c);
+      ManualOut o = manualStep(logic, 100, 0, s, SPEED_LIMIT_NORMAL_PCT);
+      stepCar(open, c, o.l, o.r, o.brake);
+    }
+    falseStops += blockEvents;
+  }
+  std::printf("2. 空曠直線開 12 秒 × %d 次：路中間被擋下 %d 次（每分鐘 %.1f 次）\n", kTrials, falseStops,
+              falseStops / (kTrials * 12.0 / 60));
+
+  // 3. 慢慢靠近牆，停在多遠
+  double gapSum = 0;
+  int gapN = 0, slowCrash = 0;
+  for (int trial = 0; trial < kTrials; trial++) {
+    rng.seed(trial * 13 + 7);
+    World w;
+    w.w = 400;
+    w.h = 600;
+    Car c{150, 300, 0};
+    Sonar s = sonarTemplate;
+    simMs = 1000;
+    resetManual();
+    bool hit = false;
+    for (int n = 0; n < 1500 && !hit; n++) {  // 15 秒
+      simMs += 10;
+      s.update(w, c);
+      ManualOut o = manualStep(logic, 35, 0, s, SPEED_LIMIT_NORMAL_PCT);
+      hit = stepCar(w, c, o.l, o.r, o.brake);
+    }
+    if (hit) {
+      slowCrash++;
+    } else {
+      gapSum += w.w - (c.x + kCarLen / 2);
+      gapN++;
+    }
+  }
+  std::printf("3. 35%% 油門慢慢開向牆 × %d 次：平均停在離牆 %.1f cm（撞到 %d 次）\n", kTrials,
+              gapN ? gapSum / gapN : 0.0, slowCrash);
 }
 
 }  // namespace
@@ -397,11 +564,16 @@ unsigned long millis() {
   return simMs;
 }
 
+long random(long howBig) {
+  return static_cast<long>(urand() * howBig);
+}
+
 int main(int argc, char** argv) {
   Sonar sonar;
   int worlds = 50, trace = -1;
   double seconds = 120;
-  bool manual = false, manualOldLogic = false;
+  bool manual = false;
+  Logic logic = Logic::NEW;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--hold" && i + 1 < argc) sonar.holdMs = std::strtoul(argv[++i], nullptr, 10);
@@ -411,17 +583,25 @@ int main(int argc, char** argv) {
     else if (a == "--trace" && i + 1 < argc) trace = std::atoi(argv[++i]);
     else if (a == "--specular" && i + 1 < argc) kSpecularDeg = std::atof(argv[++i]);
     else if (a == "--dropout" && i + 1 < argc) kRandomDropout = std::atof(argv[++i]);
+    else if (a == "--ghost" && i + 1 < argc) kGhost = std::atof(argv[++i]);
+    else if (a == "--ghost-center" && i + 1 < argc) kGhostCenter = std::atof(argv[++i]);
+    else if (a == "--noconfirm") sonar.confirm = false;
     else if (a == "--manual") manual = true;
-    else if (a == "--manual-old") manual = manualOldLogic = true;
+    else if (a == "--manual-logic" && i + 1 < argc) {
+      std::string v = argv[++i];
+      logic = v == "old" ? Logic::OLD : (v == "d19" ? Logic::D19 : Logic::NEW);
+      manual = true;
+    }
     else {
-      std::printf("用法：%s [--manual|--manual-old] [--hold ms] [--order new|old] [--worlds N] [--seconds S] [--trace N] [--specular 度] [--dropout 機率]\n",
+      std::printf("用法：%s [--manual] [--manual-logic old|d19|new] [--hold ms] [--order new|old] [--noconfirm]\n"
+                  "        [--worlds N] [--seconds S] [--trace N] [--specular 度] [--dropout 機率] [--ghost 機率] [--ghost-center 機率]\n",
                   argv[0]);
       return 1;
     }
   }
 
   if (manual) {
-    runManual(!manualOldLogic, sonar);
+    runManual(logic, sonar);
     return 0;
   }
   if (trace >= 0) {
@@ -430,12 +610,13 @@ int main(int argc, char** argv) {
   }
 
   int collisions = 0, cleanWorlds = 0;
-  double distance = 0, stuck = 0;
+  double distance = 0, stuck = 0, coverage = 0;
   for (int i = 0; i < worlds; i++) {
     AutoResult r = runAuto(i, sonar, seconds, false);
     collisions += r.collisions;
     distance += r.distance;
     stuck += r.stuckSec;
+    coverage += r.coverage;
     if (r.collisions == 0) cleanWorlds++;
   }
   std::printf("自動避障：%d 個場地 × %.0f 秒\n", worlds, seconds);
@@ -443,5 +624,6 @@ int main(int argc, char** argv) {
               cleanWorlds, worlds);
   std::printf("  平均每場行駛 %.1f m（每公尺碰撞 %.2f 次）；貼著障礙物的時間平均 %.1f 秒／場\n", distance / worlds / 100,
               collisions / std::max(distance / 100, 0.01), stuck / worlds);
+  std::printf("  走過的面積平均 %.0f%%（越高 = 越少在同一區打轉）\n", coverage / worlds * 100);
   return 0;
 }
