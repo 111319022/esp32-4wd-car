@@ -43,7 +43,7 @@ body.alert #app{box-shadow:inset 0 0 0 5px var(--bad)}
 <div class="top"><span id="conn" class="chip">連線中…</span><span id="st" class="chip">—</span><span id="mode" class="chip">—</span><span id="src" class="chip">—</span><span id="bat" class="chip">—</span></div>
 <div class="dist"><div class="d" id="dl"><span>左前</span><b>—</b></div><div class="d" id="dc"><span>正前</span><b>—</b></div><div class="d" id="dr"><span>右前</span><b>—</b></div><div class="d" id="ol"><span>左輪</span><b>—</b></div><div class="d" id="or"><span>右輪</span><b>—</b></div></div>
 <div id="log" class="nosnap"></div>
-<div class="btn"><button id="ctl">開始遙控</button><button id="md" disabled>切換模式</button><button id="bo" disabled>加速</button>
+<div class="btn"><button id="ctl">開始遙控</button><button id="md" disabled>切換模式</button><button id="ut" disabled>掉頭</button><button id="bo" disabled>加速</button>
 <label><input type="checkbox" id="snap">快照</label><label><input type="checkbox" id="vib" checked>震動</label>
 <button id="pause">暫停捲動</button><button id="save">存檔</button><button id="clr">清除</button></div>
 <div class="off" id="joy"><div class="lab">在這裡任何位置按住拖動：上下 = 前進後退、左右 = 轉彎</div><div id="base"></div><div class="kn" id="kn"></div></div>
@@ -79,6 +79,8 @@ function status(s){
  if(s.pad&&ctl){stopCtl(true);addLine("手把使用中，手機改成只看 LOG","i")}
  let st=s.pad?"手把使用中（"+s.src+"）":(PH[s.ph]||s.ph);
  if(s.as)st+="・前方太近，禁止前進";
+ if(s.ut&&s.ut!=="-")st+="・掉頭中";
+ $("ut").classList.toggle("on",!!s.ut&&s.ut!=="-");
  const e=$("st");e.textContent=st;e.className="chip "+(s.ph==="ok"&&!s.as?"ok":s.ph==="lost"||s.as?"bad":s.ph==="wait"?"warn":"");
  $("mode").textContent=s.mode==="AUTO"?"自動避障・"+(AUTO[s.auto]||s.auto):"手動";
  $("mode").className="chip "+(s.mode==="AUTO"?"warn":"");
@@ -103,7 +105,7 @@ function vib(ms){
  document.body.classList.add("alert");clearTimeout(vt);vt=setTimeout(()=>document.body.classList.remove("alert"),ms+200);
 }
 function tick(){send("c "+T+" "+S+" "+(boost?1:0))}
-function setPads(on){$("joy").classList.toggle("off",!on);$("md").disabled=!on;$("bo").disabled=!on}
+function setPads(on){$("joy").classList.toggle("off",!on);$("md").disabled=!on;$("ut").disabled=!on;$("bo").disabled=!on}
 function startCtl(){
  if(!ws||ws.readyState!==1){addLine("還沒連上車子","i");return}
  if(padName){addLine("手把使用中，手機只能看 LOG","i");return}
@@ -145,6 +147,7 @@ function joystick(el){
 const joy=joystick($("joy"));
 $("ctl").onclick=()=>ctl?stopCtl(true):startCtl();
 $("md").onclick=()=>{if(ctl)send("m",true)};
+$("ut").onclick=()=>{if(ctl)send("u",true)};
 $("bo").onclick=()=>{boost=!boost;$("bo").classList.toggle("on",boost)};
 $("snap").onchange=()=>$("log").classList.toggle("nosnap",!$("snap").checked);
 $("pause").onclick=()=>{paused=!paused;$("pause").classList.toggle("on",paused);if(!paused)$("log").scrollTop=1e9};

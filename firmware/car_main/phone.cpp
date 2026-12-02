@@ -78,6 +78,7 @@ int cmdThrottle = 0;
 int cmdSteer = 0;
 bool cmdBoost = false;
 bool modePressed = false;
+bool uTurnPressed = false;  // 網頁按了「掉頭」（D27）
 GamepadState state;
 
 unsigned long lastRumbleMs = 0;
@@ -279,6 +280,9 @@ void onMessage(char* msg, size_t len) {
     }
     case 'm':
       if (controlling && !stalled && !waitNeutral) modePressed = true;
+      break;
+    case 'u':
+      if (controlling && !stalled && !waitNeutral) uTurnPressed = true;
       break;
     case 'x':
       releaseControl("手機按了停止");
@@ -584,8 +588,12 @@ void phoneUpdate() {
     next.boost = cmdBoost;
   }
   next.connected = ready && !waitNeutral;
-  if (next.connected) next.modeTogglePressed = modePressed;
+  if (next.connected) {
+    next.modeTogglePressed = modePressed;
+    next.uTurnPressed = uTurnPressed;
+  }
   modePressed = false;
+  uTurnPressed = false;
   state = next;
 }
 

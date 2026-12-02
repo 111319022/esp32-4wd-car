@@ -16,6 +16,7 @@
 #include "motors.h"
 #include "phone.h"
 #include "sonar.h"
+#include "uturn.h"
 
 enum class DriveMode { MANUAL, AUTO };
 
@@ -107,11 +108,53 @@ void setup() {
   extrasBegin();
   gamepadBegin();
   phoneBegin();  // 開 WiFi 熱點（FEATURE_PHONE）
+  logSetCommandHandler(&handleCommand);  // 序列埠「uturn <ms>」：校正掉頭時間（D27）
 
   Serial.println("等待手把連線（一次只用一支）：Joy-Con 按住側邊同步鍵，或一支 Switch Pro／Xbox／PS 手把進入配對...");
 #if FEATURE_PHONE
   Serial.println("或用手機：連 WiFi「" PHONE_WIFI_SSID "」（密碼 " PHONE_WIFI_PASSWORD "），瀏覽器開 http://192.168.4.1");
 #endif
+}
+
+// 序列埠指令（logger 收到不是「log」開頭的行就交給這裡）
+//   uturn        顯示目前的 180 度轉動時間
+//   uturn <ms>   改轉動時間（重開機回到 config.h 的 UTURN_SPIN_MS；試準了要寫回 config.h）
+void handleCommand(const char* line) {
+  if (strncmp(line, "uturn", 5) == 0) {
+    long ms = 0;
+    if (sscanf(line + 5, "%ld", &ms) == 1 && ms > 0) {
+      uturnSetSpinMs(static_cast<unsigned long>(ms));
+      logEvent("uturn", "掉頭轉動時間改成 %lu ms（%.1f V 時；重開機回到 %lu ms，試準了請寫回 config.h 的 UTURN_SPIN_MS）",
+               uturnSpinMs(), UTURN_REF_V, UTURN_SPIN_MS);
+    } else {
+      logEvent("uturn", "掉頭轉動時間 %lu ms（%.1f V 時）；改成 650 ms：送「uturn 650」", uturnSpinMs(), UTURN_REF_V);
+    }
+    return;
+  }
+  Serial.println("指令：log dump／log info／log clear／log reboot、uturn（顯示）／uturn <ms>（改掉頭轉動時間）");
+}
+
+// 按下掉頭鍵（D27）：只在手動模式；掉頭中再按一次就取消
+void onUTurnPressed(const GamepadState& gp, int leftCm, int centerCm, int rightCm) {
+  if (uturnActive()) {
+    uturnCancel("再按一次掉頭鍵");
+    return;
+  }
+  if (mode != DriveMode::MANUAL) {
+    logEvent("uturn", "自動模式不理會掉頭鍵（自動模式會自己轉向）");
+    return;
+  }
+  float speed = constrain(estSpeedPct, 0.0f, 100.0f);
+  // 開很快時先短路煞車；和防撞輔助共用「每秒最多煞一次」的限制（連續急煞曾造成 BROWNOUT）
+  unsigned long now = millis();
+  bool brake = speed >= UTURN_SETTLE_MIN_PCT && speed >= ASSIST_BRAKE_MIN_PCT &&
+               (!lastBrakeValid || now - lastBrakeMs >= ASSIST_BRAKE_REARM_MS);
+  if (brake) {
+    lastBrakeMs = now;
+    lastBrakeValid = true;
+  }
+  prevAssistBlock = false;
+  uturnStart(gp.steer * 100 / 512, leftCm, centerCm, rightCm, speed, brake, batteryVolts());
 }
 
 // 目前的遙控來源：手把在線就用手把，否則用手機（兩者互斥，D18）
@@ -235,6 +278,7 @@ void logSnapshotIfDue(const GamepadState& gp, int leftCm, int centerCm, int righ
   // esc = 開機以來自動模式因為在同一區打轉而脫困幾次（D20 行為記憶）
   // gh = 各顆被擋掉的假回音次數（突然變近、下一次沒證實；很高 = 超音波歪了照到輪子／地板，或互相干擾）
   // rb = 這段時間送了幾次震動給手把；fw = 這段時間單次寫 Flash 最久幾 ms（D21：找手把資料停住的原因）
+  // ut = 快速掉頭的階段（-／SETTLE／BACKUP／SPIN／FINISH，D27）
   // vmin = 這段時間電池最低瞬間電壓（每 2 ms 量一次；0 = 沒接電池）；pw = 馬達 PWM 最低被壓到幾 %（D26 供電保護）
   BatteryPowerStats power = batteryTakePowerStats();
   if (power.sagEpisodes != lastSagEpisodes) {
@@ -245,14 +289,14 @@ void logSnapshotIfDue(const GamepadState& gp, int leftCm, int centerCm, int righ
   unsigned long padCount = gamepadTakeUpdateCount();
   unsigned long phoneCount = phoneTakeUpdateCount();
   unsigned long hz = (gamepadPresent() ? padCount : phoneCount) * 1000 / max(elapsed, 1UL);
-  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu ph=%s ne=%lu/%lu/%lu gh=%lu/%lu/%lu esc=%lu rb=%lu fw=%lu vmin=%.2f pw=%d",
+  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu ph=%s ne=%lu/%lu/%lu gh=%lu/%lu/%lu esc=%lu rb=%lu fw=%lu vmin=%.2f pw=%d ut=%s",
               gp.connected,
               inputName(), mode == DriveMode::AUTO ? "AUTO" : "MAN", autopilotStateName(), gp.throttle, gp.steer,
               gp.boost, leftPct, rightPct, leftCm, centerCm, rightCm, batteryVolts(), hz, maxLoopUs / 1000,
               phoneStatusName(), sonarTakeDropouts(SONAR_LEFT), sonarTakeDropouts(SONAR_CENTER),
               sonarTakeDropouts(SONAR_RIGHT), sonarTakeGhosts(SONAR_LEFT), sonarTakeGhosts(SONAR_CENTER),
               sonarTakeGhosts(SONAR_RIGHT), autopilotEscapeCount(), gamepadTakeRumbleCount(), logTakeMaxFlashWriteMs(),
-              power.minVolts, power.minScalePct);
+              power.minVolts, power.minScalePct, uturnPhaseName());
   maxLoopUs = 0;
 }
 
@@ -260,14 +304,14 @@ void logSnapshotIfDue(const GamepadState& gp, int leftCm, int centerCm, int righ
 void sendPhoneStatus(const GamepadState& gp, int leftCm, int centerCm, int rightCm, int cmdLeftPct, int cmdRightPct,
                      int leftPct, int rightPct) {
   if (!phoneStatusDue()) return;
-  char json[360];
+  char json[400];
   snprintf(json, sizeof(json),
            "{\"src\":\"%s\",\"pad\":%d,\"ph\":\"%s\",\"go\":%d,\"mode\":\"%s\",\"auto\":\"%s\",\"T\":%d,\"S\":%d,"
            "\"bo\":%d,\"dl\":%d,\"dc\":%d,\"dr\":%d,\"cl\":%d,\"cr\":%d,\"ol\":%d,\"or\":%d,\"bat\":%.2f,"
-           "\"low\":%d,\"crit\":%d,\"as\":%d}",
+           "\"low\":%d,\"crit\":%d,\"as\":%d,\"ut\":\"%s\"}",
            inputName(), gamepadPresent(), phoneStatusName(), gp.connected, mode == DriveMode::AUTO ? "AUTO" : "MAN",
            autopilotStateName(), gp.throttle, gp.steer, gp.boost, leftCm, centerCm, rightCm, cmdLeftPct, cmdRightPct,
-           leftPct, rightPct, batteryVolts(), batteryLow(), batteryCritical(), prevAssistBlock);
+           leftPct, rightPct, batteryVolts(), batteryLow(), batteryCritical(), prevAssistBlock, uturnPhaseName());
   phoneSendStatus(json);
 }
 
@@ -305,6 +349,7 @@ void loop() {
     // 斷線保護：手把、手機都不能開（斷線、失聯、還沒回中）就一律停車，回到手動模式
     // （把 LOG 送到電腦的期間也停車）
     if (mode == DriveMode::AUTO) logEvent("mode", "手動（遙控斷線或正在送 LOG）");
+    uturnCancel(logDumping() ? "正在送 LOG" : "遙控斷線");
     mode = DriveMode::MANUAL;
     prevAssistBlock = false;
     motorsStop();
@@ -313,15 +358,29 @@ void loop() {
     updateSpeedEstimate(0, 0, false);
   } else {
     if (gp.modeTogglePressed) {
+      uturnCancel("切換模式");
       mode = (mode == DriveMode::MANUAL) ? DriveMode::AUTO : DriveMode::MANUAL;
       autopilotReset();
       prevAutoState = autopilotState();
       logEvent("mode", "%s", mode == DriveMode::AUTO ? "自動避障" : "手動");
     }
 
+    if (gp.uTurnPressed) onUTurnPressed(gp, leftCm, centerCm, rightCm);
+
     bool brake = false;
     if (mode == DriveMode::MANUAL) {
-      brake = manualDrive(gp, leftCm, centerCm, rightCm, leftPct, rightPct);
+      // 掉頭中由 uturn 控制輪子（搖桿暫時不理會）；掉頭結束的那一圈就接回搖桿（不用回中）
+      bool turning = uturnActive() && uturnStep(leftPct, rightPct, brake);
+      if (turning) {
+        prevAssistBlock = false;  // 原地轉不會往前衝，不套用「禁止前進」
+        // 頂住障礙物時一樣限制輸出（D26）：倒退後還是很近，原地轉輪子容易卡住 → 電流暴增
+        if (min(centerCm, min(leftCm, rightCm)) < ASSIST_NEAR_CM) {
+          leftPct = constrain(leftPct, -ASSIST_NEAR_CAP_PCT, ASSIST_NEAR_CAP_PCT);
+          rightPct = constrain(rightPct, -ASSIST_NEAR_CAP_PCT, ASSIST_NEAR_CAP_PCT);
+        }
+      } else {
+        brake = manualDrive(gp, leftCm, centerCm, rightCm, leftPct, rightPct);
+      }
     } else {
       autopilotStep(leftCm, centerCm, rightCm, leftPct, rightPct);
       if (autopilotState() != prevAutoState) {
@@ -372,11 +431,11 @@ void loop() {
   // 給 tools/gamepad_monitor.html 讀的機器格式：「GP」開頭、空白分隔的 key=value，欄位說明見 docs/software.md
   if (!quiet && now - lastStreamMs >= DEBUG_STREAM_MS) {
     lastStreamMs = now;
-    Serial.printf("GP pad=%d jl=%d jr=%d pro=%d mode=%s auto=%s T=%d S=%d zr=%d a=%d b=%d plus=%d "
+    Serial.printf("GP pad=%d jl=%d jr=%d pro=%d mode=%s auto=%s T=%d S=%d zr=%d a=%d b=%d plus=%d x=%d ut=%s "
                   "cl=%d cr=%d ol=%d or=%d dl=%d dc=%d dr=%d bat=%.2f low=%d crit=%d ph=%s\n",
                   gp.connected, gamepadSlotStatus(PAD_SLOT_LEFT), gamepadSlotStatus(PAD_SLOT_RIGHT),
                   gamepadSlotStatus(PAD_SLOT_PRO), mode == DriveMode::AUTO ? "AUTO" : "MAN", autopilotStateName(),
-                  gp.throttle, gp.steer, gp.boost, gp.hornHeld, gp.lightHeld, gp.plusHeld, cmdLeftPct, cmdRightPct,
+                  gp.throttle, gp.steer, gp.boost, gp.hornHeld, gp.lightHeld, gp.plusHeld, gp.uTurnHeld, uturnPhaseName(), cmdLeftPct, cmdRightPct,
                   leftPct, rightPct, leftCm, centerCm, rightCm, batteryVolts(), batteryLow(), batteryCritical(),
                   phoneStatusName());
   }

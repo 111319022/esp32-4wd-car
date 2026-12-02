@@ -112,6 +112,27 @@ constexpr int RUMBLE_COOLDOWN_MS = 600;  // 兩次震動之間至少間隔
 // 防撞、低電量也不送震動給手把（手機網頁的震動照常）。確認原因後要再試，改成 true
 constexpr bool GAMEPAD_RUMBLE_ENABLED = false;
 
+// ===== 快速掉頭（D27，手動模式按 X／手機「掉頭」；流程見 uturn.cpp）=====
+// 沒有陀螺儀，用「原地轉固定時間」當作 180 度：UTURN_SPIN_MS 一定要在實際場地的地上校正
+// （序列埠送「uturn 650」可以不重新燒錄就改，試準了再寫回這裡）。之後加 MPU6050 再改成量角度
+constexpr int UTURN_SPIN_PCT = 70;               // 原地轉的速度（左右輪一前一後）
+constexpr unsigned long UTURN_SPIN_MS = 650;     // 轉 180 度要多久（初始值，待實測）
+constexpr unsigned long UTURN_SPIN_MIN_MS = 150; // 序列埠調整的範圍
+constexpr unsigned long UTURN_SPIN_MAX_MS = 3000;
+constexpr float UTURN_REF_V = 7.4f;              // UTURN_SPIN_MS 是在這個電池電壓下量的；電壓越低轉越久
+constexpr float UTURN_V_SCALE_MIN = 0.8f;        // 電壓補償倍率的範圍（只插 USB、讀值怪時不會轉太久）
+constexpr float UTURN_V_SCALE_MAX = 1.3f;
+// 先停穩：車速估計 ≥ UTURN_SETTLE_MIN_PCT 才需要；從全速直接單邊倒轉電流很大（曾 BROWNOUT）。
+// 車速 ≥ ASSIST_BRAKE_MIN_PCT 時先短路煞車 ASSIST_BRAKE_MS（和防撞共用 ASSIST_BRAKE_REARM_MS 限頻）
+constexpr int UTURN_SETTLE_MIN_PCT = 10;
+constexpr unsigned long UTURN_SETTLE_MS = 250;
+// 任一顆超音波小於此距離：先倒退一點再轉（原地轉時車角會掃一圈，貼著牆會刮到）
+constexpr int UTURN_BACKUP_CM = 10;
+constexpr int UTURN_BACKUP_PCT = 50;
+constexpr unsigned long UTURN_BACKUP_MS = 300;
+constexpr unsigned long UTURN_FINISH_MS = 150;   // 轉完停一下再接回搖桿（不用回中，搖桿推著就直接往新方向開）
+constexpr int UTURN_STEER_PICK_PCT = 20;         // 按下時搖桿往左／右推超過這個 % 就往那邊轉，否則往比較空的那邊
+
 // ===== 超音波 =====
 constexpr int SONAR_INTERVAL_MS = 30;               // 輪流觸發的間隔，避免互相干擾（正前每 60 ms、左右前每 120 ms 更新一次）
 constexpr unsigned long SONAR_TIMEOUT_US = 20000;   // 約 3.4 m，超過視為沒有障礙物

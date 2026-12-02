@@ -114,10 +114,10 @@ void loop() {
     ControllerPtr pad = pads[i];
     if (!pad || !pad->isConnected() || !pad->hasData()) continue;
     Serial.printf("[%d] %-8s X=%4d Y=%4d RX=%4d RY=%4d | a=%d b=%d x=%d y=%d | l1=%d r1=%d l2=%d r2=%d | "
-                  "brake=%4d throttle=%4d | misc=0x%02x\n",
+                  "brake=%4d throttle=%4d | dpad=0x%02x misc=0x%02x\n",
                   i, modelName(pad->getModel()), pad->axisX(), pad->axisY(), pad->axisRX(), pad->axisRY(), pad->a(),
                   pad->b(), pad->x(), pad->y(), pad->l1(), pad->r1(), pad->l2(), pad->r2(), pad->brake(),
-                  pad->throttle(), pad->miscButtons());
+                  pad->throttle(), pad->dpad(), pad->miscButtons());
     if (pad->a()) {
       pad->playDualRumble(0, 250, 0x80, 0x40);
     }

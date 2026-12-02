@@ -20,6 +20,7 @@ constexpr size_t MSG_MAX = 200;  // 單筆訊息最多幾個字元（超過會�
 bool dumping = false;
 unsigned long bootId = 0;
 LogListener listener = nullptr;
+CommandHandler commandHandler = nullptr;
 
 void record(char kind, const char* text);  // 定義在下面：組成一行、通知手機、存進 RAM 暫存
 
@@ -314,7 +315,10 @@ void handleCommand(char* line) {
   size_t len = strlen(line);
   while (len > 0 && line[len - 1] == ' ') line[--len] = '\0';
   for (char* p = line; *p; p++) *p = tolower(*p);
-  if (strncmp(line, "log", 3) != 0) return;  // 不是給 LOG 的指令就不理
+  if (strncmp(line, "log", 3) != 0) {  // 不是給 LOG 的指令：交給主程式（例如 uturn）
+    if (commandHandler) commandHandler(line);
+    return;
+  }
 
 #if FEATURE_FLASH_LOG
   if (strcmp(line, "log dump") == 0) {
@@ -432,6 +436,10 @@ void logSnapshot(const char* fmt, ...) {
 
 void logSetListener(LogListener fn) {
   listener = fn;
+}
+
+void logSetCommandHandler(CommandHandler fn) {
+  commandHandler = fn;
 }
 
 void logUpdate(bool vehicleStopped) {

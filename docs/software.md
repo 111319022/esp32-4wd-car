@@ -6,15 +6,16 @@
 
 | 檔案 | 負責 | 對外函式 |
 |---|---|---|
-| `car_main.ino` | setup／loop、模式切換、手動混控、防撞輔助、電池保護、除錯輸出 | — |
+| `car_main.ino` | setup／loop、模式切換、手動混控、防撞輔助、電池保護、除錯輸出、序列埠 `uturn` 指令 | — |
 | `config.h` | 腳位、功能開關、所有可調參數 | — |
 | `motors.*` | L298N 坦克式驅動 | `motorsBegin`、`motorsSet`、`motorsSetPercent`、`motorsStop` |
 | `sonar.*` | 三顆 HC-SR04 輪流測距 | `sonarBegin`、`sonarUpdate`、`sonarCm` |
 | `gamepad.*` | Bluepad32 手把：一次只用一支（一支 Joy-Con 或一支大手把）、連上後停止搜尋新手把、搖桿歸零、補送 Joy-Con 震動指令 | `gamepadBegin`、`gamepadUpdate`、`gamepadState`、`gamepadRumble`、`gamepadSlotStatus`、`gamepadShortName`、`gamepadTakeUpdateCount`、`gamepadPresent`、`gamepadSetAccepting` |
+| `uturn.*` | 快速掉頭（D27）：手動模式按 X 原地轉 180 度（計時） | `uturnStart`、`uturnStep`、`uturnActive`、`uturnCancel`、`uturnPhaseName`、`uturnSetSpinMs` |
 | `autopilot.*` | 自動避障狀態機（電腦模擬：`tools/autopilot_sim`） | `autopilotReset`、`autopilotStep`、`autopilotStateName` |
 | `battery.*` | 電池電壓監測 | `batteryBegin`、`batteryUpdate`、`batteryVolts`、`batteryLow`、`batteryCritical` |
 | `extras.*` | 選配車燈、喇叭 | `extrasBegin`、`extrasUpdate`、`extrasOff` |
-| `logger.*` | 事件與狀態快照 LOG：存在 Flash（LittleFS），序列埠指令 `log dump`／`log clear`／`log info`；每記一行就通知手機網頁 | `logBegin`、`logEvent`、`logSnapshot`、`logUpdate`、`logDumping`、`logSetListener` |
+| `logger.*` | 事件與狀態快照 LOG：存在 Flash（LittleFS），序列埠指令 `log dump`／`log clear`／`log info`；每記一行就通知手機網頁 | `logBegin`、`logEvent`、`logSnapshot`、`logUpdate`、`logDumping`、`logSetListener`、`logSetCommandHandler`（其他序列埠指令交給主程式，例如 `uturn`） |
 | `phone.*`、`phone_page.h` | 手機遙控（D18）：WiFi 熱點、內建網頁、極簡 WebSocket、手機失聯停車、轉送即時 LOG、手機連上熱點時天線改 WiFi 優先 | `phoneBegin`、`phoneUpdate`、`phoneState`、`phoneSetGamepadPresent`、`phoneControlling`、`phoneHasStation`、`phoneRumble`、`phoneStatusDue`、`phoneSendStatus`、`phoneStatusName`、`phoneTakeUpdateCount` |
 
 ## 主迴圈
@@ -54,8 +55,9 @@
 | 轉向 S（往右推右轉） | `axisY()`（2026-11-04 實測） | `-axisY()`（推算，待實測） |
 | 加速（按住，85% → 100%） | ZR：`r2()`（實測） | ZL：`r2()` 或 L：`l2()`（2026-11-25 實測） |
 | 切換手動／自動 | 「＋」：`miscStart()`（實測） | 「−」：`miscSelect()`（待實測） |
-| 喇叭（選配） | A：`a()`（實測） | `a()`（對應哪顆鍵待實測） |
-| 車燈開關（選配） | B：`x()`（實測） | `x()`（對應哪顆鍵待實測） |
+| 喇叭（選配） | A：`a()`（實測） | ←：`a()`（推算，待實測） |
+| 車燈開關（選配） | B：`x()`（實測） | ↓：`b()`（推算，待實測） |
+| 快速掉頭（D27） | X：`b()`（推算，待實測） | ↑：`x()`（推算，待實測） |
 
 方向相反就改 `config.h` 的 `JOYCON_LEFT_THROTTLE_INVERTED`、`JOYCON_LEFT_STEER_INVERTED`、`JOYCON_RIGHT_THROTTLE_INVERTED`、`JOYCON_RIGHT_STEER_INVERTED`。「推算」的兩個方向是依 Bluepad32 把 Joy-Con 轉 90 度的關係推出來的。
 
@@ -79,6 +81,7 @@
 | 切換手動／自動 | ＋ | ≡ 選單鍵 | OPTIONS | `miscStart()` |
 | 喇叭（選配） | 位置在下方的鍵（印 B） | A | ✕ | `a()` |
 | 車燈開關（選配） | 位置在右方的鍵（印 A） | B | ○ | `b()` |
+| 快速掉頭（D27） | X（位置在上方） | X | □ | Switch Pro `y()`，其他 `x()` |
 
 Bluepad32 依 Xbox 的「按鍵位置」對應，所以 Xbox 手把的 A/B 就是 `a()`/`b()`；其他手把以位置為準。以上對應都還沒實測，請用 `test_gamepad` 確認後更新本表。新款 Xbox 手把（Series X|S、Elite 2、韌體更新過的 One S）用 BLE 連線，esp32_bluepad32 4.1.0 預設有開啟 BLE。
 
@@ -116,6 +119,22 @@ Joy-Con、Switch Pro 連線時大約每秒送 60 次資料。超過 `PAD_DATA_TI
 ```
 
 T、S 是歸零、死區之後的搖桿值（−512～512），先換算成 −100～100%，混控結果限制在 −100～100%，再乘上速度上限（平常 `SPEED_LIMIT_NORMAL_PCT` 85%，按住加速鍵 100%）。連線時的自動歸零加上死區 `STICK_DEADZONE`，避免放開搖桿時車子緩慢飄移。
+
+### 快速掉頭（`uturn.*`，D27）
+
+手動模式按 X（手機「掉頭」）→ 原地轉 180 度。沒有陀螺儀，角度靠計時：
+
+```
+SETTLE（車速 ≥ 10% 才有：停 250 ms，快的話前 150 ms 短路煞車）
+  → BACKUP（任一顆 < UTURN_BACKUP_CM 10 cm 才有：倒退 50% 300 ms）
+  → SPIN（一側 +70%、另一側 −70%，UTURN_SPIN_MS × 7.4 V ÷ 電壓）
+  → FINISH（停 150 ms）→ 接回搖桿（不用回中）
+```
+
+- 方向：搖桿往左／右推超過 `UTURN_STEER_PICK_PCT` 就往那邊，否則往左前／右前比較空的那邊。
+- 掉頭中搖桿不理會；再按一次 X、切換模式、遙控斷線、送 LOG 都會取消。輸出照樣經過電池保護、軟啟動、供電保護；任一顆 < `ASSIST_NEAR_CM` 時輸出最多 `ASSIST_NEAR_CAP_PCT`。
+- 自動模式按 X 不理會。
+- 校正：序列埠送 `uturn 650` 改轉動時間（重開機回到 config.h）、`uturn` 顯示目前值。之後加 MPU6050 只要改 SPIN 的結束條件。
 
 ### 超音波（`sonar.*`）
 
@@ -277,10 +296,10 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 | 方向 | 訊息 | 意義 |
 |---|---|---|
 | 手機 → 車 | `c <油門> <轉向> <加速>` | 遙控中每 `PHONE_CONTROL_INTERVAL_MS`（50 ms）一次；油門／轉向 −512～512，加速 0／1 |
-| 手機 → 車 | `m`／`x`／`p` | 切換模式／停止遙控／心跳（沒在遙控時每秒一次） |
+| 手機 → 車 | `m`／`u`／`x`／`p` | 切換模式／掉頭（D27）／停止遙控／心跳（沒在遙控時每秒一次） |
 | 車 → 手機 | `k <JSON>` | 連上時送一次：防撞距離、送指令間隔、熱點名稱 |
 | 車 → 手機 | `l <一行 LOG>` | 事件與狀態快照，格式和 Flash LOG 相同 |
-| 車 → 手機 | `s <JSON>` | 每 200 ms 的車子狀態：`src` 遙控來源、`pad` 手把在線、`ph` 手機狀態、`mode`／`auto`、`T`／`S`、`dl`／`dc`／`dr`、`cl`／`cr`、`ol`／`or`、`bat`／`low`／`crit`、`as` 防撞禁止前進中 |
+| 車 → 手機 | `s <JSON>` | 每 200 ms 的車子狀態：`src` 遙控來源、`pad` 手把在線、`ph` 手機狀態、`mode`／`auto`、`T`／`S`、`dl`／`dc`／`dr`、`cl`／`cr`、`ol`／`or`、`bat`／`low`／`crit`、`as` 防撞禁止前進中、`ut` 掉頭階段 |
 | 車 → 手機 | `v <ms>`／`i <訊息>` | 震動／提示訊息 |
 
 安全規則：
@@ -318,6 +337,8 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 | 自動模式沒卡住也一直倒車轉半圈 | 卡住偵測誤判（貼牆平行開）：`AUTO_NO_PROGRESS_MS` 調長 |
 | 轉開之後要等一下才直行 | `SONAR_DROPOUT_HOLD_MS` 調短 |
 | 自動模式原地轉不動 | `AUTO_TURN_PCT` 調大 |
+| 快速掉頭轉不到／轉過頭 | 序列埠送 `uturn <ms>` 試（轉不到就加大），試準了寫回 `UTURN_SPIN_MS`；看 LOG `[uturn]` 的電壓與實際轉動 ms、快照 `pw`（被壓 PWM 會轉不夠） |
+| 快速掉頭時車角刮到牆 | `UTURN_BACKUP_CM` 調大或 `UTURN_BACKUP_MS` 調長 |
 | 超音波讀值亂跳 | 確認接線與分壓；看 LOG 的 `ne` 哪一顆漏最多，和其他顆互換找出壞模組 |
 | 手把操作有延遲 | 下載 Flash LOG 看快照的 `hz`（手把更新次數）和 `lp`（loop 最長耗時）：`hz` 低是藍牙問題（距離、干擾、電量），`lp` 高是程式卡住 |
 | 手機遙控常常「失聯，已停車」 | 先靠近一點、關掉手機的行動數據；仍會發生再把 `PHONE_CONTROL_TIMEOUT_MS` 調大一點（例如 500） |

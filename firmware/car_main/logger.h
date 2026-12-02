@@ -52,3 +52,7 @@ unsigned long logTakeMaxFlashWriteMs();
 // line 的格式和 Flash LOG 相同，不含換行；不論 FEATURE_FLASH_LOG 有沒有開都會通知
 typedef void (*LogListener)(const char* line);
 void logSetListener(LogListener fn);
+
+// 不是「log」開頭的序列埠指令交給這個函式處理（已去掉前後空白、轉小寫）；例如主程式的「uturn 650」（D27）
+typedef void (*CommandHandler)(const char* line);
+void logSetCommandHandler(CommandHandler fn);

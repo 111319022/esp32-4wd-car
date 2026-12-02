@@ -307,6 +307,7 @@
       <div class="key" id="kPlus"><div class="cap">＋</div><div><div class="name">切換手動／自動避障</div><div class="desc">每按一次切換；手把斷線一律回到手動</div><div class="where">右 Joy-Con ＋・左 Joy-Con −・大手把 ＋／≡／OPTIONS</div></div></div>
       <div class="key" id="kA"><div class="cap">A</div><div><div class="name">喇叭（選配）</div><div class="desc">按住響；需 config.h 的 FEATURE_BUZZER = 1</div><div class="where">右 Joy-Con A・大手把下方鍵（Xbox A／PS ✕）</div></div></div>
       <div class="key" id="kB"><div class="cap">B</div><div><div class="name">車燈開關（選配）</div><div class="desc">按一下切換頭燈；需 FEATURE_LIGHTS = 1</div><div class="where">右 Joy-Con B・大手把右方鍵（Xbox B／PS ○）</div></div></div>
+      <div class="key" id="kX"><div class="cap">X</div><div><div class="name">快速掉頭</div><div class="desc">手動模式按一下原地轉 180 度；掉頭中再按一次取消</div><div class="where">右 Joy-Con X・左 Joy-Con ↑・Xbox X／PS □・Switch Pro X（對應待實測）</div></div></div>
     </div>
   </section>
 
@@ -401,7 +402,7 @@ const DUMP_START_TIMEOUT_MS = 8000;   // 送出指令後這麼久還沒開始就
 const DUMP_IDLE_TIMEOUT_MS = 5000;    // 下載中這麼久沒收到資料就放棄
 
 // ===== 解析 =====
-// 例：GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=12 zr=0 a=0 b=0 plus=0 cl=0 cr=0 ol=0 or=0 dl=300 dc=300 dr=300 bat=0.43 low=1 crit=1
+// 例：GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=12 zr=0 a=0 b=0 plus=0 x=0 ut=- cl=0 cr=0 ol=0 or=0 dl=300 dc=300 dr=300 bat=0.43 low=1 crit=1
 function parseGp(line) {
   const out = {};
   for (const tok of line.trim().split(/\s+/).slice(1)) {
@@ -409,7 +410,7 @@ function parseGp(line) {
     if (eq < 0) continue;
     const k = tok.slice(0, eq);
     const v = tok.slice(eq + 1);
-    out[k] = (k === "mode" || k === "auto") ? v : Number(v);
+    out[k] = (k === "mode" || k === "auto" || k === "ut" || k === "ph") ? v : Number(v);
   }
   return out;
 }
@@ -442,7 +443,7 @@ function onLine(line) {
 function detectEvents(d, stamp) {
   if (prev) {
     const ev = [];
-    const keyName = { zr: "加速鍵", plus: "切換鍵", a: "A", b: "B" };
+    const keyName = { zr: "加速鍵", plus: "切換鍵", a: "A", b: "B", x: "掉頭鍵" };
     for (const k of Object.keys(keyName)) {
       if (d[k] && !prev[k]) ev.push(`按下 ${keyName[k]}`);
       if (!d[k] && prev[k]) ev.push(`放開 ${keyName[k]}`);
@@ -551,7 +552,9 @@ function render(d) {
     : "斷線保護：停車中";
 
   $("mode").textContent = d.mode === "AUTO" ? "自動避障" : "手動";
-  $("autoState").textContent = d.mode === "AUTO" ? `避障狀態：${d.auto}` : "按切換鍵（＋／−／選單鍵）切換到自動避障";
+  $("autoState").textContent = d.mode === "AUTO" ? `避障狀態：${d.auto}`
+    : d.ut && d.ut !== "-" ? `快速掉頭中（${d.ut}），搖桿暫時不影響行駛`
+    : "按切換鍵（＋／−／選單鍵）切換到自動避障";
 
   $("bat").textContent = d.bat.toFixed(2) + " V";
   $("batWhy").textContent = d.bat < BATTERY_ABSENT_V ? "沒接電池（只插 USB）"
@@ -603,6 +606,7 @@ function render(d) {
   $("kPlus").classList.toggle("held", !!d.plus);
   $("kA").classList.toggle("held", !!d.a);
   $("kB").classList.toggle("held", !!d.b);
+  $("kX").classList.toggle("held", !!d.x);
 
   // 距離
   setSonar("sL", "dL", d.dl);

@@ -10,8 +10,10 @@ struct GamepadState {
   bool modeTogglePressed = false;  // 切換模式鍵剛按下（只在按下那一次為 true）
   bool hornHeld = false;           // 喇叭鍵（選配）
   bool lightTogglePressed = false; // 車燈鍵剛按下（選配）
+  bool uTurnPressed = false;       // 掉頭鍵剛按下（X 鍵、手機「掉頭」，D27；只在按下那一次為 true）
   bool plusHeld = false;           // 切換模式鍵按住中（給除錯輸出用）
   bool lightHeld = false;          // 車燈鍵按住中（給除錯輸出用）
+  bool uTurnHeld = false;          // 掉頭鍵按住中（給除錯輸出用：確認 X 鍵對應）
 };
 
 // 目前那一支手把的狀態（給除錯輸出用）；同一時間最多只有一種不是 PAD_ABSENT

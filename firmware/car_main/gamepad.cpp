@@ -43,6 +43,7 @@ bool anyRumbleSent = false;
 GamepadState state;
 bool prevPlus = false;
 bool prevB = false;
+bool prevU = false;
 unsigned long lastRumbleMs = 0;
 unsigned long updateCount = 0;
 // 連上（歸零完成）後要等搖桿回到中間才能開，避免連線瞬間搖桿剛好被推著就暴衝
@@ -234,8 +235,8 @@ void readSticks(GamepadState& next) {
   next.steer = shapeAxis(v[1], calibration.center[1], fullTravel);
 }
 
-// 按鍵：plus = 切換模式鍵、b = 車燈鍵
-void readButtons(GamepadState& next, bool& plus, bool& b) {
+// 按鍵：plus = 切換模式鍵、b = 車燈鍵、u = 掉頭鍵（D27）
+void readButtons(GamepadState& next, bool& plus, bool& b, bool& u) {
   ControllerPtr ctl = active;
   if (activeSlot == SLOT_RIGHT) {
     // 右 Joy-Con（2026-11-04 實測）：ZR → r2()、「＋」→ MISC_BUTTON_START、手把上印的 A → a()、B → x()
@@ -243,13 +244,17 @@ void readButtons(GamepadState& next, bool& plus, bool& b) {
     next.hornHeld = ctl->a();
     plus = ctl->miscStart();
     b = ctl->x();
+    // 手把上印的 X → b()：依 A → a()、B → x() 推算（橫握轉 90 度），待 test_gamepad 實測
+    u = ctl->b();
   } else if (activeSlot == SLOT_LEFT) {
     // 左 Joy-Con（2026-11-25 實測）：ZL → r2()、L → l2()、SL → l1()、SR → r1()、「−」→ misc 0x02
     // 左 Joy-Con 沒有「＋」，改用「−」切換模式；ZL 或 L 加速
+    // 左 Joy-Con 沒有 X 鍵：用直握時最上面的方向鍵（↑）掉頭。下面三顆都是依橫握轉 90 度推算，待實測
     next.boost = ctl->r2() || ctl->l2();
-    next.hornHeld = ctl->a();     // 選配喇叭（對應哪顆鍵待實測）
+    next.hornHeld = ctl->a();     // 選配喇叭（←，推算）
     plus = ctl->miscSelect();     // 「−」
-    b = ctl->x();                 // 選配車燈
+    b = ctl->b();                 // 選配車燈（↓，推算）
+    u = ctl->x();                 // 掉頭（↑，推算）
   } else {
     // 右扳機（Switch 的 ZR、Xbox 的 RT、PS 的 R2）可能回報成 r2() 或類比的 throttle()，兩個都看
     next.boost = ctl->r2() || ctl->throttle() > 512;
@@ -258,6 +263,8 @@ void readButtons(GamepadState& next, bool& plus, bool& b) {
     next.hornHeld = ctl->a();
     plus = ctl->miscStart();  // Switch 的「＋」、Xbox 的 ≡ 選單鍵、PS 的 OPTIONS
     b = ctl->b();
+    // 掉頭：Xbox 的 X 在左邊 → x()；Switch Pro 印的 X 在上面 → y()（Bluepad32 照位置對應）；PS 是 □（左邊）
+    u = ctl->getModel() == Controller::CONTROLLER_TYPE_SwitchProController ? ctl->y() : ctl->x();
   }
 }
 
@@ -316,9 +323,10 @@ void gamepadUpdate() {
   GamepadState next;
   bool plus = false;
   bool b = false;
+  bool u = false;
   if (ready) {
     readSticks(next);
-    readButtons(next, plus, b);
+    readButtons(next, plus, b, u);
   }
 
   if (ready && !prevReady) {
@@ -339,9 +347,12 @@ void gamepadUpdate() {
     next.lightTogglePressed = b && !prevB;
     next.plusHeld = plus;
     next.lightHeld = b;
+    next.uTurnPressed = u && !prevU;
+    next.uTurnHeld = u;
   }
   prevPlus = plus;
   prevB = b;
+  prevU = u;
   state = next;
 }
 
