@@ -203,5 +203,8 @@ constexpr unsigned long PHONE_CLIENT_TIMEOUT_MS = 5000;
 constexpr unsigned long PHONE_STATUS_MS = 200;  // 送車子狀態（距離、速度、電池）給手機的間隔
 // （D24 起拿掉 PHONE_KEEP_WIFI_WITH_GAMEPAD：手把在線時 WiFi 一律保持開著、手機只能看 LOG，
 //   因為執行中關 WiFi 曾讓系統當機。手把延遲變差的話看 LOG 的 hz）
+// 手把使用中重開機（D21 自動重開機、當機）後，這段時間內手機連上熱點也不停止搜尋手把（D25）：
+// iPhone 會自動重新加入熱點，以前因此把 Joy-Con 一直擋在外面
+constexpr unsigned long PHONE_RESUME_PAD_WINDOW_MS = 30000;
 constexpr size_t PHONE_LOG_HISTORY_BYTES = 3072;  // 手機一連上就先補送最近這麼多 LOG
 constexpr size_t PHONE_TX_BUFFER_BYTES = 8192;    // 送給手機的資料先排在這裡；滿了就丟掉新的 LOG（不會卡住 loop）

@@ -219,6 +219,7 @@ void loop() {
     motorsStop();
     logFlushAll();
     Serial.flush();
+    phonePrepareRestart(true);  // D25：不關 WiFi 直接重開（關 WiFi 會當機）、重開後手把優先重連
     ESP.restart();
   }
   // 手把和手機互斥（D18、D24）：手把在線 → 手機只能看 LOG（WiFi 不關，關 WiFi 曾讓系統當機）；

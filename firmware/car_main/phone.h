@@ -23,6 +23,10 @@ void phoneUpdate();
 // 主程式每圈告知手把在不在線：在線就讓手機只能看 LOG、天線藍牙優先；離線就恢復
 void phoneSetGamepadPresent(bool present);
 
+// 程式要求重開機（ESP.restart()）前一定要呼叫（D25）：跳過 esp_restart() 裡的關 WiFi
+// （藍牙開著時關 WiFi 會當機）。keepGamepad = true：重開機後手機自動連回熱點也照樣接受手把重連
+void phonePrepareRestart(bool keepGamepad);
+
 // 手機正在遙控（按了「開始遙控」）：這段期間不接受手把連線
 bool phoneControlling();
 

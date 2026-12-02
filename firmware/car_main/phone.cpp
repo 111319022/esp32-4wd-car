@@ -10,7 +10,10 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <errno.h>
+#include <esp_attr.h>
 #include <esp_coexist.h>
+#include <esp_system.h>
+#include <esp_wifi.h>
 #include <lwip/sockets.h>
 
 #include "motors.h"
@@ -41,6 +44,11 @@ bool padPresent = false;
 bool viewOnly = false;  // 手把在線：手機只能看 LOG（D24 起 WiFi 不關）
 // 這支手機連在熱點上的期間，手把曾經連上過：之後手把斷線也要能重新連（不因為手機在看 LOG 就停止搜尋手把）
 bool padSeenDuringStation = false;
+// D25：手把使用中重開機的話，下次開機一開始手機在熱點上也不擋手把。
+// 旗標放 noinit（重開機不清除；開電源時是亂數，所以要對 magic 且開機原因不是 POWERON）
+constexpr uint32_t PAD_KEEP_MAGIC = 0x4A43504Bu;  // "JCPK"
+__NOINIT_ATTR uint32_t padKeepMagic;
+bool resumePad = false;  // 這次開機是手把使用中重開機：開機後 PHONE_RESUME_PAD_WINDOW_MS 內手機連上也不擋手把
 
 WebServer http(80);
 WiFiServer wsServer(PHONE_WS_PORT);
@@ -492,13 +500,24 @@ void phoneBegin() {
     logEvent("phone", "收到不存在的網址 %s，回 404", http.uri().c_str());
     http.send(404, "text/plain", "not found");
   });
+  resumePad = padKeepMagic == PAD_KEEP_MAGIC && esp_reset_reason() != ESP_RST_POWERON;
+  padKeepMagic = 0;
+  if (resumePad) logEvent("phone", "上次是手把使用中重開機：%lu 秒內手機連上熱點也照樣接受手把重連", PHONE_RESUME_PAD_WINDOW_MS / 1000);
   wifiStart();
+}
+
+void phonePrepareRestart(bool keepGamepad) {
+  // esp_restart() 會先跑關機處理，其中 esp_wifi_stop() 在藍牙開著時會當機
+  // （2026-12-02 core dump：D21 自動重開機變成 PANIC）。拿掉它直接重開，硬體重設本來就會重設 WiFi
+  if (wifiOn) esp_unregister_shutdown_handler((shutdown_handler_t)esp_wifi_stop);
+  if (keepGamepad) padKeepMagic = PAD_KEEP_MAGIC;
 }
 
 void phoneSetGamepadPresent(bool present) {
   if (present == padPresent) return;
   padPresent = present;
   viewOnly = present;
+  padKeepMagic = present ? PAD_KEEP_MAGIC : 0;  // 手把連著時當機重開，也讓手把優先重連
   if (present) {
     padSeenDuringStation = true;
     releaseControl("手把連上了");
@@ -533,7 +552,12 @@ void phoneUpdate() {
         // 天線優先權：有手機時給 WiFi（主程式同時停止搜尋手把），沒手機時恢復平衡，讓手把配對順利。
         // 2026-12-01 實測：藍牙開著時，只停止搜尋還不夠，要再加上 WiFi 優先，iPhone 才拿得到 IP、打得開網頁。
         // 手把在線時維持藍牙優先（applyCoex）
-        if (stationCount == 0) padSeenDuringStation = padPresent;
+        if (stationCount == 0) {
+          bool resume = resumePad && now < PHONE_RESUME_PAD_WINDOW_MS;
+          padSeenDuringStation = padPresent || resume;
+          if (resume && !padPresent) logEvent("phone", "手把使用中重開機後手機自動連回熱點：不停止搜尋手把（D25）");
+        }
+        resumePad = false;
         bool joined = n > stationCount;
         stationCount = n;
         if (n == 0) padSeenDuringStation = false;
@@ -622,6 +646,7 @@ GamepadState emptyState;
 }
 
 void phoneBegin() {}
+void phonePrepareRestart(bool) {}
 void phoneUpdate() {}
 void phoneSetGamepadPresent(bool) {}
 bool phoneControlling() {

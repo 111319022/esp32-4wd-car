@@ -265,7 +265,7 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 沒帶手把時用手機開車，也可以只拿手機看即時 LOG。操作步驟見 `docs/operation.md`。
 
 - ESP32 開 WiFi 熱點 `PHONE_WIFI_SSID`（`manhengwuli-car`）、密碼 `PHONE_WIFI_PASSWORD`（`170170170`），最多 1 支手機連線。網頁在 `http://192.168.4.1`（80 埠，內建 `WebServer`），即時資料走 WebSocket（`PHONE_WS_PORT` 81 埠，`phone.cpp` 自己實作，只支援單一連線與 125 bytes 以內的短訊息）。
-- **和手把互斥**：熱點開機後一直開著，**執行中不關 WiFi**（D24：Joy-Con 連上時關 WiFi 曾讓 `sys_evt` 堆疊爆掉 → PANIC）。手把在線（`gamepadPresent()`）時手機只能看 LOG，天線改成藍牙優先。手機遙控中，或有手機連在熱點上（每 100 ms 查一次）時，`phoneBlocksGamepad()` 為 true → `gamepadSetAccepting(false)` 停止搜尋手把、新連上的手把會被斷開，並把天線改成 WiFi 優先（`esp_coex_preference_set`）；手機離開熱點後恢復。**少了這一步 iPhone 會拿不到 IP、顯示「無法加入」**（2026-12-01 實測，見 decisions.md D18）。例外：這支手機連著期間手把曾經連上過（手機在旁邊看 LOG），手把斷線後仍可重新連。
+- **和手把互斥**：熱點開機後一直開著，**執行中不關 WiFi**（D24：Joy-Con 連上時關 WiFi 曾讓 `sys_evt` 堆疊爆掉 → PANIC）。手把在線（`gamepadPresent()`）時手機只能看 LOG，天線改成藍牙優先。手機遙控中，或有手機連在熱點上（每 100 ms 查一次）時，`phoneBlocksGamepad()` 為 true → `gamepadSetAccepting(false)` 停止搜尋手把、新連上的手把會被斷開，並把天線改成 WiFi 優先（`esp_coex_preference_set`）；手機離開熱點後恢復。**少了這一步 iPhone 會拿不到 IP、顯示「無法加入」**（2026-12-01 實測，見 decisions.md D18）。例外：這支手機連著期間手把曾經連上過（手機在旁邊看 LOG），手把斷線後仍可重新連。另一個例外（D25）：手把使用中重開機（D21 自動重開機、當機）後 30 秒內（`PHONE_RESUME_PAD_WINDOW_MS`）手機自動連回熱點，也不停止搜尋手把。所有 `ESP.restart()` 前都要先呼叫 `phonePrepareRestart()`，拿掉 `esp_restart()` 裡的 `esp_wifi_stop`（藍牙開著時關 WiFi 會當機）。
 - 手機的搖桿狀態也用 `GamepadState`，主程式的混控、防撞、自動避障、電池保護完全共用。
 - 送資料給手機先排進 `PHONE_TX_BUFFER_BYTES`（8 KB）的佇列，再用 `send(MSG_DONTWAIT)` 送出；佇列滿了就丟掉新的 LOG／狀態，網頁會顯示漏掉多少。手機一連上先補送最近 `PHONE_LOG_HISTORY_BYTES`（3 KB）的 LOG。
 - 改網頁直接改 `phone_page.h`（HTML／CSS／JS 都在裡面）。

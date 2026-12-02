@@ -6,6 +6,7 @@
 #include <stdarg.h>
 
 #include "config.h"
+#include "phone.h"
 
 #if FEATURE_FLASH_LOG
 #include <LittleFS.h>
@@ -326,6 +327,7 @@ void handleCommand(char* line) {
     // 測試 D24：不寫 Flash 直接重開機，下次開機應該看到「補回第 #N 次開機…」
     logEvent("log", "log reboot：不寫 Flash 直接重開機（RAM 暫存 %u bytes）", ramLen);
     Serial.flush();
+    phonePrepareRestart(false);  // D25：不關 WiFi 直接重開
     ESP.restart();
   } else {
     Serial.println("[log] 指令：log dump（送出 LOG）、log clear（清除）、log info（大小）、log reboot（測試：直接重開機）");
