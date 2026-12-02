@@ -357,14 +357,14 @@ void logSnapshotIfDue(const GamepadState& gp, int leftCm, int centerCm, int righ
   unsigned long padCount = gamepadTakeUpdateCount();
   unsigned long phoneCount = phoneTakeUpdateCount();
   unsigned long hz = (gamepadPresent() ? padCount : phoneCount) * 1000 / max(elapsed, 1UL);
-  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu ph=%s ne=%lu/%lu/%lu gh=%lu/%lu/%lu esc=%lu rb=%lu fw=%lu vmin=%.2f pw=%d ut=%s jb=%d",
+  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu ph=%s ne=%lu/%lu/%lu gh=%lu/%lu/%lu esc=%lu rb=%lu fw=%lu vmin=%.2f pw=%d ut=%s jb=%d hl=%d",
               gp.connected,
               inputName(), mode == DriveMode::AUTO ? "AUTO" : "MAN", autopilotStateName(), gp.throttle, gp.steer,
               gp.boost, leftPct, rightPct, leftCm, centerCm, rightCm, batteryVolts(), hz, maxLoopUs / 1000,
               phoneStatusName(), sonarTakeDropouts(SONAR_LEFT), sonarTakeDropouts(SONAR_CENTER),
               sonarTakeDropouts(SONAR_RIGHT), sonarTakeGhosts(SONAR_LEFT), sonarTakeGhosts(SONAR_CENTER),
               sonarTakeGhosts(SONAR_RIGHT), autopilotEscapeCount(), gamepadTakeRumbleCount(), logTakeMaxFlashWriteMs(),
-              power.minVolts, power.minScalePct, uturnPhaseName(), gamepadBatteryPct());
+              power.minVolts, power.minScalePct, uturnPhaseName(), gamepadBatteryPct(), extrasHeadlightOn());
   maxLoopUs = 0;
 }
 
@@ -376,10 +376,11 @@ void sendPhoneStatus(const GamepadState& gp, int leftCm, int centerCm, int right
   snprintf(json, sizeof(json),
            "{\"src\":\"%s\",\"pad\":%d,\"ph\":\"%s\",\"go\":%d,\"mode\":\"%s\",\"auto\":\"%s\",\"T\":%d,\"S\":%d,"
            "\"bo\":%d,\"dl\":%d,\"dc\":%d,\"dr\":%d,\"cl\":%d,\"cr\":%d,\"ol\":%d,\"or\":%d,\"bat\":%.2f,"
-           "\"low\":%d,\"crit\":%d,\"as\":%d,\"ut\":\"%s\"}",
+           "\"low\":%d,\"crit\":%d,\"as\":%d,\"ut\":\"%s\",\"hl\":%d,\"rl\":%d}",
            inputName(), gamepadPresent(), phoneStatusName(), gp.connected, mode == DriveMode::AUTO ? "AUTO" : "MAN",
            autopilotStateName(), gp.throttle, gp.steer, gp.boost, leftCm, centerCm, rightCm, cmdLeftPct, cmdRightPct,
-           leftPct, rightPct, batteryVolts(), batteryLow(), batteryCritical(), prevAssistBlock, uturnPhaseName());
+           leftPct, rightPct, batteryVolts(), batteryLow(), batteryCritical(), prevAssistBlock, uturnPhaseName(),
+           extrasHeadlightOn(), extrasReverseLightOn());
   phoneSendStatus(json);
 }
 
@@ -481,7 +482,7 @@ void loop() {
       motorsSetPercent(leftPct, rightPct);
     }
     updateSpeedEstimate(leftPct, rightPct, brake);
-    extrasUpdate(gp.lightTogglePressed, gp.hornHeld, leftPct == 0 && rightPct == 0, leftPct < 0 && rightPct < 0);
+    extrasUpdate(gp.lightTogglePressed, gp.hornHeld, leftPct, rightPct);  // 大燈切換、倒車燈自動（D34）
   }
 
   logBatteryNotice();

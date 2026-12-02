@@ -3,9 +3,12 @@
 #include <Arduino.h>
 
 #include "config.h"
+#include "logger.h"
 
 namespace {
 bool headlightOn = false;
+bool reverseOn = false;
+unsigned long lastReverseMs = 0;  // 最後一次「在往後走」的時間（倒車燈放開後保留 REVERSE_LIGHT_HOLD_MS）
 
 #if FEATURE_BUZZER
 // ===== 喇叭旋律（D32，只有 BUZZER_PASSIVE = true 才用）=====
@@ -114,7 +117,7 @@ void melodyUpdate(bool held) {
 void extrasBegin() {
 #if FEATURE_LIGHTS
   pinMode(PIN_HEADLIGHT, OUTPUT);
-  pinMode(PIN_BRAKELIGHT, OUTPUT);
+  pinMode(PIN_REVERSELIGHT, OUTPUT);
 #endif
 #if FEATURE_BUZZER
   if (BUZZER_PASSIVE) {
@@ -131,15 +134,24 @@ void extrasBegin() {
   extrasOff();
 }
 
-void extrasUpdate(bool lightTogglePressed, bool hornHeld, bool stopped, bool reversing) {
+void extrasUpdate(bool lightTogglePressed, bool hornHeld, int leftPct, int rightPct) {
 #if FEATURE_LIGHTS
-  if (lightTogglePressed) headlightOn = !headlightOn;
+  // 大燈：按一下開、再按一下關（D34）
+  if (lightTogglePressed) {
+    headlightOn = !headlightOn;
+    logEvent("light", "大燈%s", headlightOn ? "開" : "關");
+  }
   digitalWrite(PIN_HEADLIGHT, headlightOn ? HIGH : LOW);
-  digitalWrite(PIN_BRAKELIGHT, (stopped || reversing) ? HIGH : LOW);
+  // 倒車燈：兩側都沒往前、合計往後 = 車子在倒退（含倒退轉彎）；原地轉（一正一負）不算（D34）
+  unsigned long now = millis();
+  if (leftPct <= 0 && rightPct <= 0 && leftPct + rightPct < 0) lastReverseMs = now;
+  bool rev = lastReverseMs != 0 && now - lastReverseMs < REVERSE_LIGHT_HOLD_MS;
+  reverseOn = rev;
+  digitalWrite(PIN_REVERSELIGHT, rev ? HIGH : LOW);
 #else
   (void)lightTogglePressed;
-  (void)stopped;
-  (void)reversing;
+  (void)leftPct;
+  (void)rightPct;
 #endif
 
 #if FEATURE_BUZZER
@@ -157,11 +169,14 @@ void extrasUpdate(bool lightTogglePressed, bool hornHeld, bool stopped, bool rev
 }
 
 void extrasOff() {
-  headlightOn = false;
 #if FEATURE_LIGHTS
-  digitalWrite(PIN_HEADLIGHT, LOW);
-  digitalWrite(PIN_BRAKELIGHT, LOW);
+  // 大燈維持原狀（D34 修正）：只有按車燈鍵才開關。手機 300 ms／Joy-Con 500 ms 沒資料就算斷線，
+  // 以前這裡會順便關大燈 → WiFi 卡一下大燈就熄、連回來也不會自己亮
+  digitalWrite(PIN_HEADLIGHT, headlightOn ? HIGH : LOW);
+  digitalWrite(PIN_REVERSELIGHT, LOW);
 #endif
+  reverseOn = false;
+  lastReverseMs = 0;
 #if FEATURE_BUZZER
   // 沒有遙控時（斷線、送 LOG）喇叭一律停；只有序列埠試播例外（只響蜂鳴器、不會動馬達）
   bool on = testActive();
@@ -171,6 +186,14 @@ void extrasOff() {
     digitalWrite(PIN_BUZZER, on ? HIGH : LOW);
   }
 #endif
+}
+
+bool extrasHeadlightOn() {
+  return headlightOn;
+}
+
+bool extrasReverseLightOn() {
+  return reverseOn;
 }
 
 void extrasHornTest(bool start) {

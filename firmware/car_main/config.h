@@ -7,7 +7,7 @@
 
 // ===== 功能開關（1 = 啟用，0 = 停用）=====
 #define FEATURE_BATTERY_MONITOR 1  // 電池電壓監測（GPIO 39，需 20kΩ + 10kΩ 分壓）
-#define FEATURE_LIGHTS 0           // 選配：頭燈、煞車燈
+#define FEATURE_LIGHTS 1           // 選配：大燈（手動開關）、倒車燈（後退自動亮），D34
 #define FEATURE_BUZZER 1           // 選配：蜂鳴器喇叭（GPIO 22；純手動，按住喇叭鍵才響，D31）
 #define DEBUG_SERIAL 1             // 每 200 ms 在序列埠印出狀態（給人看）
 #define DEBUG_STREAM 1             // 每 DEBUG_STREAM_MS 印一行「GP ...」給 tools/gamepad_monitor.html 讀
@@ -38,9 +38,14 @@ constexpr int PIN_ECHO_RIGHT = 36;
 constexpr int PIN_BATTERY = 39;  // ADC1，只能輸入
 
 // ===== 腳位：選配 =====
-constexpr int PIN_HEADLIGHT = 19;   // 白色 LED ×2，經 S8050 從 5 V 供電
-constexpr int PIN_BRAKELIGHT = 21;  // 紅色 LED ×2，各串 220Ω 直接驅動
+constexpr int PIN_HEADLIGHT = 19;     // 車頭大燈：8 mm 黃光 LED ×2，各串 220Ω，經 S8050 從 5 V 供電（D34）
+constexpr int PIN_REVERSELIGHT = 21;  // 車尾倒車燈：8 mm 黃光 LED ×1，串 150Ω 直接接 GPIO（D34）
 constexpr int PIN_BUZZER = 22;      // 5 V 蜂鳴器，經 S8050 驅動（D31）
+
+// ===== 車燈（FEATURE_LIGHTS，D34）=====
+// 大燈：按車燈鍵（右 Joy-Con B、左 Joy-Con ↓、大手把 B）或手機「大燈」切換開關；遙控斷線也維持原狀
+// 倒車燈：車子往後走（兩側都 ≤ 0 且合計 < 0）就自動亮；原地轉不亮。放開後保留一下，避免來回切換時閃爍
+constexpr unsigned long REVERSE_LIGHT_HOLD_MS = 300;
 
 // ===== 喇叭（FEATURE_BUZZER，D31／D32）=====
 // false = 有源蜂鳴器（背面封膠）：按住只會單音嗶，音量只能靠硬體調

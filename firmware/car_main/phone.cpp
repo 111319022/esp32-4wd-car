@@ -70,6 +70,7 @@ bool cmdBoost = false;
 bool cmdHorn = false;       // 手機「喇叭」鈕按住中（D31）
 bool modePressed = false;
 bool uTurnPressed = false;  // 網頁按了「掉頭」（D27）
+bool lightPressed = false;  // 網頁按了「大燈」（D34）
 GamepadState state;
 
 unsigned long lastRumbleMs = 0;
@@ -269,6 +270,9 @@ void onMessage(char* msg, size_t len) {
       break;
     case 'u':
       if (controlling && !stalled && !waitNeutral) uTurnPressed = true;
+      break;
+    case 'l':
+      if (controlling && !stalled && !waitNeutral) lightPressed = true;  // 大燈開／關（D34）
       break;
     case 'x':
       releaseControl("手機按了停止");
@@ -683,10 +687,12 @@ void phoneUpdate() {
   if (next.connected) {
     next.modeTogglePressed = modePressed;
     next.uTurnPressed = uTurnPressed;
+    next.lightTogglePressed = lightPressed;
     next.hornHeld = cmdHorn;  // 只有能開車時才響：失聯、還沒回中都不響
   }
   modePressed = false;
   uTurnPressed = false;
+  lightPressed = false;
   state = next;
 }
 
