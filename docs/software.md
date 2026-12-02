@@ -14,7 +14,7 @@
 | `uturn.*` | 快速掉頭（D27）：手動模式按 X 原地轉 180 度（計時） | `uturnStart`、`uturnStep`、`uturnActive`、`uturnCancel`、`uturnPhaseName`、`uturnSetSpinMs` |
 | `autopilot.*` | 自動避障狀態機（電腦模擬：`tools/autopilot_sim`） | `autopilotReset`、`autopilotStep`、`autopilotStateName` |
 | `battery.*` | 電池電壓監測 | `batteryBegin`、`batteryUpdate`、`batteryVolts`、`batteryLow`、`batteryCritical` |
-| `extras.*` | 選配車燈、喇叭 | `extrasBegin`、`extrasUpdate`、`extrasOff` |
+| `extras.*` | 選配車燈、喇叭（喇叭純手動：只有按住喇叭鍵才響，D31） | `extrasBegin`、`extrasUpdate`、`extrasOff` |
 | `logger.*` | 事件與狀態快照 LOG：存在 Flash（LittleFS），序列埠指令 `log dump`／`log clear`／`log info`；每記一行就通知手機網頁 | `logBegin`、`logEvent`、`logSnapshot`、`logUpdate`、`logDumping`、`logSetListener`、`logSetCommandHandler`（其他序列埠指令交給主程式，例如 `uturn`） |
 | `phone.*`、`phone_page.h` | 手機遙控（D18，只在 WiFi 模式）：WiFi 熱點、內建網頁、極簡 WebSocket、手機失聯停車、轉送即時 LOG | `phoneBegin`、`phoneUpdate`、`phoneState`、`phoneControlling`、`phonePrepareRestart`、`phoneRumble`、`phoneStatusDue`、`phoneSendStatus`、`phoneStatusName`、`phoneTakeUpdateCount` |
 | `radio.*` | 藍牙／WiFi 二選一（D30）：開機讀 NVS 決定模式、長按按鈕（GPIO 23）切換並重開機、板載 LED 顯示模式 | `radioBegin`、`radioUpdate`、`radioMode`、`radioModeName`、`radioSwitchTo` |
@@ -303,7 +303,7 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 
 | 方向 | 訊息 | 意義 |
 |---|---|---|
-| 手機 → 車 | `c <油門> <轉向> <加速>` | 遙控中每 `PHONE_CONTROL_INTERVAL_MS`（50 ms）一次；油門／轉向 −512～512，加速 0／1 |
+| 手機 → 車 | `c <油門> <轉向> <加速> <喇叭>` | 遙控中每 `PHONE_CONTROL_INTERVAL_MS`（50 ms）一次；油門／轉向 −512～512，加速、喇叭 0／1（喇叭按住時是 1，D31；少了喇叭欄位當作 0） |
 | 手機 → 車 | `m`／`u`／`x`／`p` | 切換模式／掉頭（D27）／停止遙控／心跳（沒在遙控時每秒一次） |
 | 車 → 手機 | `k <JSON>` | 連上時送一次：防撞距離、送指令間隔、熱點名稱 |
 | 車 → 手機 | `l <一行 LOG>` | 事件與狀態快照，格式和 Flash LOG 相同 |
@@ -364,4 +364,5 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 - [ ] 燒錄 D19／D20 版 `car_main`：實車跑自動模式、手動直衝牆／柱子、空曠處直線開，下載 LOG 看 `ne`、`gh`、`esc`、`[assist]`、`[auto]`
 - [ ] （D20 第二步）加 MPU6050 陀螺儀，自動模式改記「哪些方向被擋住過」
 - [ ] 自動模式加「手動接管」：自動模式中推搖桿就暫時改為手動
-- [ ] （選配）啟用車燈、喇叭並實測
+- [ ] （選配）喇叭：`FEATURE_BUZZER` 已開（D31），裝好蜂鳴器後實測
+- [ ] （選配）啟用車燈並實測

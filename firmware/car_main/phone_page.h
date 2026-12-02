@@ -30,6 +30,7 @@ grid-template-areas:"top" "dist" "log" "btn" "joy"}
 button{font:inherit;color:var(--tx);background:#2c2c2e;border:1px solid #48484a;border-radius:8px;padding:8px 11px}
 button:disabled{opacity:.4}
 button.on{background:var(--acc);border-color:var(--acc)}#ctl{background:#1e5e2c;border-color:#2b7a3b;font-weight:600}#ctl.stop{background:#7a1f19;border-color:#9b2a22}
+#hn{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 label{color:var(--dim);font-size:12px;display:flex;align-items:center;gap:3px}
 #joy{grid-area:joy;position:relative;background:var(--pn);border:1px solid var(--ln);border-radius:14px;touch-action:none;overflow:hidden}
 #joy .lab{position:absolute;left:0;right:0;top:8px;text-align:center;color:var(--dim);font-size:12px;pointer-events:none}
@@ -43,14 +44,14 @@ body.alert #app{box-shadow:inset 0 0 0 5px var(--bad)}
 <div class="top"><span id="conn" class="chip">連線中…</span><span id="st" class="chip">—</span><span id="mode" class="chip">—</span><span id="src" class="chip">—</span><span id="bat" class="chip">—</span></div>
 <div class="dist"><div class="d" id="dl"><span>左前</span><b>—</b></div><div class="d" id="dc"><span>正前</span><b>—</b></div><div class="d" id="dr"><span>右前</span><b>—</b></div><div class="d" id="ol"><span>左輪</span><b>—</b></div><div class="d" id="or"><span>右輪</span><b>—</b></div></div>
 <div id="log" class="nosnap"></div>
-<div class="btn"><button id="ctl">開始遙控</button><button id="md" disabled>切換模式</button><button id="ut" disabled>掉頭</button><button id="bo" disabled>加速</button>
+<div class="btn"><button id="ctl">開始遙控</button><button id="md" disabled>切換模式</button><button id="ut" disabled>掉頭</button><button id="bo" disabled>加速</button><button id="hn" disabled>喇叭</button>
 <label><input type="checkbox" id="snap">快照</label><label><input type="checkbox" id="vib" checked>震動</label>
 <button id="pause">暫停捲動</button><button id="save">存檔</button><button id="clr">清除</button></div>
 <div class="off" id="joy"><div class="lab">在這裡任何位置按住拖動：上下 = 前進後退、左右 = 轉彎</div><div id="base"></div><div class="kn" id="kn"></div></div>
 </div><script>
 "use strict";
 const $=id=>document.getElementById(id);
-let ws=null,cfg={stop:25,side:10,iv:50},ctl=false,boost=false,T=0,S=0,timer=null,paused=false,lastMsg=0,vt=null,padName=0;
+let ws=null,cfg={stop:25,side:10,iv:50},ctl=false,boost=false,horn=false,T=0,S=0,timer=null,paused=false,lastMsg=0,vt=null,padName=0;
 const MAXL=1500,DEAD=0.08,lines=[];
 const PH={off:"WiFi 關閉",wifi:"—",view:"只看 LOG",wait:"放開搖桿後才能開",lost:"失聯，已停車",ok:"遙控中"};
 const AUTO={CRUISE:"直行",BACKUP:"後退",TURN:"轉向",ESCAPE:"脫困"};
@@ -104,8 +105,8 @@ function vib(ms){
  if($("vib").checked&&navigator.vibrate)navigator.vibrate(ms);
  document.body.classList.add("alert");clearTimeout(vt);vt=setTimeout(()=>document.body.classList.remove("alert"),ms+200);
 }
-function tick(){send("c "+T+" "+S+" "+(boost?1:0))}
-function setPads(on){$("joy").classList.toggle("off",!on);$("md").disabled=!on;$("ut").disabled=!on;$("bo").disabled=!on}
+function tick(){send("c "+T+" "+S+" "+(boost?1:0)+" "+(horn?1:0))}
+function setPads(on){$("joy").classList.toggle("off",!on);$("md").disabled=!on;$("ut").disabled=!on;$("bo").disabled=!on;$("hn").disabled=!on;if(!on)setHorn(false)}
 function startCtl(){
  if(!ws||ws.readyState!==1){addLine("還沒連上車子","i");return}
  if(padName){addLine("手把使用中，手機只能看 LOG","i");return}
@@ -149,6 +150,11 @@ $("ctl").onclick=()=>ctl?stopCtl(true):startCtl();
 $("md").onclick=()=>{if(ctl)send("m",true)};
 $("ut").onclick=()=>{if(ctl)send("u",true)};
 $("bo").onclick=()=>{boost=!boost;$("bo").classList.toggle("on",boost)};
+// 喇叭：按住才響、放開就停（D31）
+function setHorn(on){if(horn===on)return;horn=on;$("hn").classList.toggle("on",on);if(ctl)tick()}
+{const h=$("hn");h.addEventListener("pointerdown",e=>{if(!ctl)return;try{h.setPointerCapture(e.pointerId)}catch(x){}setHorn(true);e.preventDefault()});
+ for(const ev of ["pointerup","pointercancel","lostpointercapture"])h.addEventListener(ev,()=>setHorn(false));
+ h.addEventListener("contextmenu",e=>e.preventDefault())}
 $("snap").onchange=()=>$("log").classList.toggle("nosnap",!$("snap").checked);
 $("pause").onclick=()=>{paused=!paused;$("pause").classList.toggle("on",paused);if(!paused)$("log").scrollTop=1e9};
 $("clr").onclick=()=>{$("log").textContent=""};

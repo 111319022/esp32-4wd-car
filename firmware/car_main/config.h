@@ -8,7 +8,7 @@
 // ===== 功能開關（1 = 啟用，0 = 停用）=====
 #define FEATURE_BATTERY_MONITOR 1  // 電池電壓監測（GPIO 39，需 20kΩ + 10kΩ 分壓）
 #define FEATURE_LIGHTS 0           // 選配：頭燈、煞車燈
-#define FEATURE_BUZZER 0           // 選配：蜂鳴器喇叭
+#define FEATURE_BUZZER 1           // 選配：蜂鳴器喇叭（GPIO 22；純手動，按住喇叭鍵才響，D31）
 #define DEBUG_SERIAL 1             // 每 200 ms 在序列埠印出狀態（給人看）
 #define DEBUG_STREAM 1             // 每 DEBUG_STREAM_MS 印一行「GP ...」給 tools/gamepad_monitor.html 讀
 #define FEATURE_FLASH_LOG 1        // 把事件與狀態快照存到 ESP32 的 Flash，事後插 USB 用監看網頁下載（見 logger.h）

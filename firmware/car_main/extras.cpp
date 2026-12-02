@@ -27,15 +27,14 @@ void extrasUpdate(bool lightTogglePressed, bool hornHeld, bool stopped, bool rev
 #else
   (void)lightTogglePressed;
   (void)stopped;
+  (void)reversing;
 #endif
 
 #if FEATURE_BUZZER
-  // 後退時每 0.5 秒嗶一聲
-  bool reverseBeep = reversing && (millis() % 500 < 250);
-  digitalWrite(PIN_BUZZER, (hornHeld || reverseBeep) ? HIGH : LOW);
+  // 喇叭純手動（D31）：只有按住手把喇叭鍵或手機「喇叭」鈕才響，車子不會自己叫（後退、警示都不響）
+  digitalWrite(PIN_BUZZER, hornHeld ? HIGH : LOW);
 #else
   (void)hornHeld;
-  (void)reversing;
 #endif
 }
 

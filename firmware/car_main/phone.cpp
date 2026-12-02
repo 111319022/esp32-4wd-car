@@ -67,6 +67,7 @@ unsigned long ctrlCount = 0;
 int cmdThrottle = 0;
 int cmdSteer = 0;
 bool cmdBoost = false;
+bool cmdHorn = false;       // 手機「喇叭」鈕按住中（D31）
 bool modePressed = false;
 bool uTurnPressed = false;  // 網頁按了「掉頭」（D27）
 GamepadState state;
@@ -213,6 +214,7 @@ void releaseControl(const char* why) {
   stalled = false;
   cmdThrottle = cmdSteer = 0;
   cmdBoost = false;
+  cmdHorn = false;
   logEvent("phone", "手機停止遙控（%s）", why);
 }
 
@@ -227,13 +229,14 @@ void dropClient(const char* why) {
   if (wasOpen) logEvent("phone", "手機斷線（%s）", why);
 }
 
-void onControl(int throttle, int steer, bool boost) {
+void onControl(int throttle, int steer, bool boost, bool horn) {
   unsigned long now = millis();
   ctrlCount++;
   lastCtrlMs = now;
   cmdThrottle = constrain(throttle, -512, 512);
   cmdSteer = constrain(steer, -512, 512);
   cmdBoost = boost;
+  cmdHorn = horn;
   if (!controlling) {
     controlling = true;
     waitNeutral = true;
@@ -256,8 +259,9 @@ void onMessage(char* msg, size_t len) {
   lastRxMs = millis();
   switch (msg[0]) {
     case 'c': {
-      int t = 0, s = 0, b = 0;
-      if (sscanf(msg + 1, "%d %d %d", &t, &s, &b) == 3) onControl(t, s, b != 0);
+      // 「c 油門 轉向 加速 喇叭」；舊網頁沒有喇叭欄位也能用（當作沒按）
+      int t = 0, s = 0, b = 0, h = 0;
+      if (sscanf(msg + 1, "%d %d %d %d", &t, &s, &b, &h) >= 3) onControl(t, s, b != 0, h != 0);
       break;
     }
     case 'm':
@@ -679,6 +683,7 @@ void phoneUpdate() {
   if (next.connected) {
     next.modeTogglePressed = modePressed;
     next.uTurnPressed = uTurnPressed;
+    next.hornHeld = cmdHorn;  // 只有能開車時才響：失聯、還沒回中都不響
   }
   modePressed = false;
   uTurnPressed = false;
