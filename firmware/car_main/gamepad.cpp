@@ -10,6 +10,8 @@
 extern "C" {
 #include <btstack_run_loop.h>
 #include <uni_hid_device.h>
+// Bluepad32 現在有沒有在搜尋新手把（WiFi 模式用來確認藍牙真的安靜，D33）
+bool uni_bt_enable_new_connections_is_enabled(void);
 }
 
 // 一次只用一支手把（見 docs/decisions.md D15）：
@@ -50,6 +52,7 @@ unsigned long updateCount = 0;
 bool waitNeutral = false;
 bool prevReady = false;
 bool accepting = true;  // false = WiFi 模式，不接受手把（D30）
+unsigned long lastScanCheckMs = 0;  // WiFi 模式：上次確認藍牙沒在搜尋的時間（D33）
 
 bool isUsable(ControllerPtr ctl) {
   return ctl && ctl->isConnected() && ctl->isGamepad();
@@ -280,6 +283,16 @@ void gamepadBegin() {
 
 void gamepadUpdate() {
   BP32.update();
+
+  // WiFi 模式（D33）：藍牙搜尋會搶天線，手機會連不上熱點、網頁載不完。
+  // 每 GAMEPAD_SCAN_CHECK_MS 確認一次 Bluepad32 真的沒在搜尋；有的話記 LOG、再關一次
+  if (!accepting && !active && millis() - lastScanCheckMs >= GAMEPAD_SCAN_CHECK_MS) {
+    lastScanCheckMs = millis();
+    if (uni_bt_enable_new_connections_is_enabled()) {
+      logEvent("gamepad", "WiFi 模式但藍牙還在搜尋手把（會搶天線）：再關一次");
+      BP32.enableNewBluetoothConnections(false);
+    }
+  }
 
   bool usable = isUsable(active);
   unsigned long now = millis();

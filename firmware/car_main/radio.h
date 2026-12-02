@@ -14,6 +14,9 @@ enum class RadioMode { BLUETOOTH, WIFI };
 // 開機時呼叫（在 gamepadBegin()、phoneBegin() 之前）：讀出上次選的模式
 void radioBegin();
 
+// 只讀出這次開機會用的模式、不記 LOG（logBegin() 之前用來決定 LOG 暫存大小，D33）
+RadioMode radioStoredMode();
+
 RadioMode radioMode();
 const char* radioModeName();  // "BT" 或 "WIFI"（給 LOG 用）
 

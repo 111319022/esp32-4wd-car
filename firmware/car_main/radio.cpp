@@ -33,18 +33,20 @@ void saveMode(RadioMode m) {
 
 }  // namespace
 
-void radioBegin() {
-  if (RADIO_BUTTON_INSTALLED) {
-    Preferences prefs;
-    if (prefs.begin("car", true)) {
-      mode = prefs.getUChar("radio", 0) == 1 ? RadioMode::WIFI : RadioMode::BLUETOOTH;
-      prefs.end();
-    }
-    pinMode(PIN_RADIO_BUTTON, INPUT_PULLUP);  // 按鈕一腳接 GPIO、一腳接 GND
-  } else {
-    mode = RadioMode::BLUETOOTH;  // 按鈕還沒裝：一律藍牙，WiFi 不開
+RadioMode radioStoredMode() {
+  if (!RADIO_BUTTON_INSTALLED || !FEATURE_PHONE) return RadioMode::BLUETOOTH;  // 按鈕還沒裝：一律藍牙，WiFi 不開
+  RadioMode m = RadioMode::BLUETOOTH;
+  Preferences prefs;
+  if (prefs.begin("car", true)) {
+    m = prefs.getUChar("radio", 0) == 1 ? RadioMode::WIFI : RadioMode::BLUETOOTH;
+    prefs.end();
   }
-  if (!FEATURE_PHONE) mode = RadioMode::BLUETOOTH;
+  return m;
+}
+
+void radioBegin() {
+  mode = radioStoredMode();
+  if (RADIO_BUTTON_INSTALLED) pinMode(PIN_RADIO_BUTTON, INPUT_PULLUP);  // 按鈕一腳接 GPIO、一腳接 GND
   pinMode(PIN_STATUS_LED, OUTPUT);
   digitalWrite(PIN_STATUS_LED, mode == RadioMode::WIFI ? HIGH : LOW);
   logEvent("radio", "%s", mode == RadioMode::WIFI

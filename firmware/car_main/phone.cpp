@@ -227,7 +227,11 @@ void dropClient(const char* why) {
   rxLen = 0;
   txLen = 0;
   releaseControl(why);
-  if (wasOpen) logEvent("phone", "手機斷線（%s）", why);
+  if (wasOpen) {
+    logEvent("phone", "手機斷線（%s）", why);
+  } else {
+    logEvent("phone", "WebSocket 沒連成（%s）", why);  // D33：以前握手失敗不記，看不出網頁有沒有載完、有沒有試著連
+  }
 }
 
 void onControl(int throttle, int steer, bool boost, bool horn) {
@@ -421,6 +425,7 @@ void acceptClient() {
   client = incoming;
   client.setNoDelay(true);
   conn = Conn::HANDSHAKE;
+  logEvent("phone", "WebSocket 連線進來（%s）：網頁已經在手機上跑了", client.remoteIP().toString().c_str());
   connSinceMs = millis();
   rxLen = 0;
   txLen = 0;
@@ -438,6 +443,7 @@ struct PageConn {
   char req[512];         // 只需要第一行；後面的標頭照樣讀掉（不讀完就關，lwip 會送 RST，手機收不到網頁）
   size_t reqLen = 0;
   bool headerDone = false;
+  bool requested = false;  // 已收到完整請求、開始回應（D33：關連線時才知道要不要記 LOG）
   char head[200];
   size_t headLen = 0;
   const char* body = nullptr;
@@ -448,7 +454,13 @@ struct PageConn {
 };
 PageConn pages[PHONE_PAGE_SLOTS];
 
-void closePage(PageConn& pc) {
+// why = nullptr：不記 LOG（Safari 預先開、沒送請求的空連線）
+void closePage(PageConn& pc, const char* why) {
+  if (why) {
+    size_t total = pc.headLen + pc.bodyLen;
+    logEvent("phone", "網頁連線關閉（%s）：已送 %u／%u bytes、%lu ms", why,
+             static_cast<unsigned>(min(pc.sent, total)), static_cast<unsigned>(total), millis() - pc.sinceMs);
+  }
   pc.c.stop();
   pc.used = false;
   pc.sending = false;
@@ -467,11 +479,20 @@ void acceptPage() {
     }
   }
   if (!slot) {
-    slot = &pages[0];
+    // 滿了：優先關掉「還沒送請求」的空連線裡最舊的；全都在送網頁才關最舊的那條（D33：以前直接關最舊的，
+    // 最舊的往往就是正在送網頁的那條，網頁就載不完）
     for (PageConn& pc : pages) {
-      if (pc.sinceMs < slot->sinceMs) slot = &pc;
+      if (!pc.requested && (!slot || pc.sinceMs < slot->sinceMs)) slot = &pc;
     }
-    closePage(*slot);
+    if (slot) {
+      closePage(*slot, nullptr);
+    } else {
+      slot = &pages[0];
+      for (PageConn& pc : pages) {
+        if (pc.sinceMs < slot->sinceMs) slot = &pc;
+      }
+      closePage(*slot, "連線太多，關掉最舊的");
+    }
   }
   slot->c = incoming;
   slot->c.setNoDelay(true);
@@ -479,6 +500,9 @@ void acceptPage() {
   slot->sending = false;
   slot->closing = false;
   slot->headerDone = false;
+  slot->requested = false;
+  slot->headLen = 0;
+  slot->bodyLen = 0;
   slot->reqLen = 0;
   slot->sent = 0;
   slot->sinceMs = millis();
@@ -513,7 +537,10 @@ void startResponse(PageConn& pc) {
   char* q = strchr(path, '?');
   if (q) *q = '\0';
   if (strcmp(path, "/") == 0) {
-    logEvent("phone", "收到網頁請求（%s），送出網頁", pc.c.remoteIP().toString().c_str());
+    int open = 0;
+    for (const PageConn& other : pages) open += other.used ? 1 : 0;
+    logEvent("phone", "收到網頁請求（%s，同時 %d 條連線），送出網頁 %u bytes", pc.c.remoteIP().toString().c_str(), open,
+             static_cast<unsigned>(strlen(PHONE_PAGE_HTML)));
     // 重新載入網頁時，舊網頁的遙控就斷了，先停車
     if (controlling) {
       releaseControl("重新載入網頁");
@@ -536,23 +563,42 @@ void startResponse(PageConn& pc) {
                           static_cast<unsigned>(pc.bodyLen));
   }
   pc.sending = true;
+  pc.requested = true;
   pc.sent = 0;
 }
 
 void servePages() {
   acceptPage();
   unsigned long now = millis();
+  // 一次只送一條（D33）：Safari 常同時開 3 條要同一頁，三條一起送時 heap 最低掉到 18 KB（每條佔一份 lwip 送出緩衝），
+  // 記憶體不夠 WiFi 就送不出去。已經開始送的那條先送完，其他的排隊
+  PageConn* sender = nullptr;
+  for (PageConn& pc : pages) {
+    if (pc.used && pc.sending && pc.sent > 0) {
+      sender = &pc;
+      break;
+    }
+  }
   for (PageConn& pc : pages) {
     if (!pc.used) continue;
     int fd = pc.c.fd();
     bool alive = drainPage(pc, fd);
     if (pc.closing) {
       // 送完後等手機先關（手機關了 recv 會回 0），最多 PHONE_PAGE_CLOSE_WAIT_MS；這樣網頁一定完整送到
-      if (!alive || now - pc.closingSinceMs > PHONE_PAGE_CLOSE_WAIT_MS) closePage(pc);
+      if (!alive) {
+        closePage(pc, "送完了，手機收完關閉");
+      } else if (now - pc.closingSinceMs > PHONE_PAGE_CLOSE_WAIT_MS) {
+        closePage(pc, "送完了，手機沒關連線");
+      }
       continue;
     }
     if (!alive || now - pc.sinceMs > PHONE_PAGE_TIMEOUT_MS) {
-      closePage(pc);  // 手機關了、一直沒送完請求、或一直不收：放棄，下次重新載入就好
+      // 手機關了、一直沒送完請求、或一直不收：放棄，下次重新載入就好
+      if (pc.requested) {
+        closePage(pc, alive ? "逾時沒送完" : "手機中途關掉");
+      } else {
+        closePage(pc, nullptr);
+      }
       continue;
     }
     if (!pc.sending) {
@@ -560,7 +606,8 @@ void servePages() {
       // 收到空行（標頭結束），或緩衝滿了（只需要第一行）就回應
       if (strstr(pc.req, "\r\n\r\n") || pc.reqLen >= sizeof(pc.req) - 1) startResponse(pc);
     }
-    if (pc.sending) {
+    if (pc.sending && (!sender || sender == &pc)) {
+      sender = &pc;
       size_t total = pc.headLen + pc.bodyLen;
       while (pc.sent < total) {
         const char* src = pc.sent < pc.headLen ? pc.head + pc.sent : pc.body + (pc.sent - pc.headLen);
@@ -569,12 +616,15 @@ void servePages() {
         if (n > 0) {
           pc.sent += n;
         } else {
-          if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) pc.sent = total + 1;  // 連線壞了
+          if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            closePage(pc, "連線錯誤");  // 連線壞了
+            break;
+          }
           break;  // 送不進去：下一圈再送
         }
       }
-      if (pc.sent > total) {
-        closePage(pc);
+      if (!pc.used) {
+        // 上面已經因為連線錯誤關掉
       } else if (pc.sent == total) {
         lwip_shutdown(fd, SHUT_WR);  // 只關送出方向：lwip 會把緩衝裡剩下的送完再送 FIN
         pc.sending = false;
@@ -597,6 +647,9 @@ void wifiStart() {
   wifiOn = true;
   // WiFi 模式不用手把（D30）：天線一律 WiFi 優先（藍牙還是會由開發板套件初始化，但不搜尋、不連線）
   esp_coex_preference_set(ESP_COEX_PREFER_WIFI);
+  // D33：熱點固定用 20 MHz 頻寬。和藍牙共用天線時 40 MHz 比較容易出錯（樂鑫的共存建議），iPhone 也一定支援 20 MHz
+  esp_err_t bwErr = esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);
+  if (bwErr != ESP_OK) logEvent("phone", "熱點設定 20 MHz 頻寬失敗（錯誤 %d）", bwErr);
   if (ok) {
     logEvent("phone", "WiFi 熱點已開啟：%s（密碼 %s），手機連上後開 http://%s", ssid, PHONE_WIFI_PASSWORD,
              WiFi.softAPIP().toString().c_str());
@@ -664,7 +717,17 @@ void phoneUpdate() {
       if (n != stationCount) {
         bool joined = n > stationCount;
         stationCount = n;
-        logEvent("phone", joined ? "手機連上 WiFi 熱點（%d 支）" : "手機離開 WiFi 熱點（剩 %d 支）", n);
+        if (joined) {
+          // D33：D29 以前是手機連上時才設 WiFi 優先（實測網頁打得開），現在開機設一次之外，連上時再設一次
+          esp_coex_preference_set(ESP_COEX_PREFER_WIFI);
+          // 記手機訊號強度：太弱（< -75 dBm）的話網頁會載不完，是距離／天線問題不是程式問題
+          wifi_sta_list_t list;
+          int rssi = 0;
+          if (esp_wifi_ap_get_sta_list(&list) == ESP_OK && list.num > 0) rssi = list.sta[list.num - 1].rssi;
+          logEvent("phone", "手機連上 WiFi 熱點（%d 支，訊號 %d dBm）", n, rssi);
+        } else {
+          logEvent("phone", "手機離開 WiFi 熱點（剩 %d 支）", n);
+        }
       }
     }
     if (txDropped > 0 && conn == Conn::OPEN && txLen < sizeof(tx) / 2) {

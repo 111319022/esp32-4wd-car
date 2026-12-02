@@ -7,11 +7,16 @@
 // 手機連 WiFi「manhengwuli-car」（密碼 170170170），瀏覽器開 http://192.168.4.1；序列埠（115200）會印出
 // 手機連上／拿到 IP／網頁請求。
 // 2026-12-01 實測：官方套件（沒有藍牙）iPhone 連得上、網頁打得開；car_main（藍牙一直在搜尋）iPhone 顯示「無法加入」
+//
+// D33（2026-12-02）：car_main 的 WiFi 模式網頁只送出 5.8 KB 就卡住（大封包送不出去），首頁只有幾百 bytes 測不出來，
+// 所以加了 http://192.168.4.1/big：和車上網頁一樣大（約 12 KB），序列埠會印送完花多久。
+// 序列埠指令（bluepad32 套件才有）：scan on／scan off、coex wifi／coex bal、bt off（關掉藍牙控制器，看 WiFi 會不會變好）
 #include <WebServer.h>
 #include <WiFi.h>
 
 #if __has_include(<Bluepad32.h>)
 #include <Bluepad32.h>
+#include <esp_bt.h>
 #include <esp_coexist.h>
 #define HAS_BT 1
 void onPadConnected(ControllerPtr ctl) {
@@ -30,6 +35,7 @@ const char* PASSWORD = "170170170";
 
 WebServer http(80);
 unsigned long hits = 0;
+String bigPage;  // 約 12 KB 的測試網頁（和 car_main 的手機網頁差不多大）
 
 void onWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
   // 事件在 WiFi 的執行緒呼叫，只做簡單的列印
@@ -72,6 +78,19 @@ void setup() {
               "<meta name=viewport content='width=device-width'><h1>WiFi 測試成功</h1>"
               "<p>手機打得開這頁，代表 ESP32 的熱點和網頁伺服器沒問題。</p>");
   });
+  // 和車上網頁一樣大的測試頁：載得完 = 大封包送得出去
+  bigPage.reserve(12600);
+  bigPage = "<meta name=viewport content='width=device-width'><h1>大網頁測試成功</h1><p>看得到最後一行「END」就是整頁送完。</p><pre>";
+  for (int i = 0; bigPage.length() < 12200; i++) bigPage += "line " + String(i) + " 0123456789abcdefghijklmnopqrstuvwxyz\n";
+  bigPage += "END</pre>";
+  http.on("/big", []() {
+    hits++;
+    unsigned long t0 = millis();
+    Serial.printf("[http] 收到大網頁請求 #%lu（%s），送 %u bytes...\n", hits, http.client().remoteIP().toString().c_str(),
+                  bigPage.length());
+    http.send(200, "text/html; charset=utf-8", bigPage);
+    Serial.printf("[http] 大網頁送完呼叫結束，花 %lu ms（WebServer 送不出去時會等很久）\n", millis() - t0);
+  });
   http.onNotFound([]() {
     Serial.printf("[http] 不存在的網址 %s\n", http.uri().c_str());
     http.send(404, "text/plain", "not found");
@@ -91,6 +110,13 @@ void loop() {
         scanning = cmd == "scan on";
         BP32.enableNewBluetoothConnections(scanning);
         Serial.printf("[bt] 搜尋手把：%s\n", scanning ? "開" : "關");
+      } else if (cmd == "coex wifi" || cmd == "coex bal") {
+        esp_err_t err = esp_coex_preference_set(cmd == "coex wifi" ? ESP_COEX_PREFER_WIFI : ESP_COEX_PREFER_BALANCE);
+        Serial.printf("[bt] 天線 %s：%s\n", cmd == "coex wifi" ? "WiFi 優先" : "平衡", esp_err_to_name(err));
+      } else if (cmd == "bt off") {
+        // 實驗：直接關掉藍牙控制器（BTstack 之後可能會出錯，只用來比較 WiFi 有沒有變好）
+        esp_err_t err = esp_bt_controller_disable();
+        Serial.printf("[bt] 關掉藍牙控制器：%s\n", esp_err_to_name(err));
       }
       cmd = "";
     } else {

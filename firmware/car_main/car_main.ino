@@ -107,7 +107,8 @@ void setup() {
   Serial.println("=== 蠻橫衝直撞無理四驅車 ===");
 
   motorsBegin();  // 最先初始化，確保馬達一開機就是停止狀態
-  logBegin();     // 第一次使用要格式化 Flash，可能要等幾十秒（馬達已經停住）
+  // 第一次使用要格式化 Flash，可能要等幾十秒（馬達已經停住）。WiFi 模式 LOG 暫存用小的，留記憶體給 WiFi（D33）
+  logBegin(radioStoredMode() == RadioMode::WIFI ? LOG_RAM_BUFFER_BYTES_WIFI : LOG_RAM_BUFFER_BYTES);
   sonarBegin();
   batteryBegin();
   extrasBegin();
@@ -133,6 +134,12 @@ void setup() {
 //   horn／horn stop        試播喇叭旋律（不用連手把、不會動馬達）／停止
 //   horn vol <1～100>       暫時改音量；horn pitch <半音>  暫時改音高（負數 = 降低）；改完會從頭試播
 void handleCommand(const char* line) {
+  if (strcmp(line, "heap") == 0) {
+    logEvent("heap", "可用 %u B、開機後最低 %u B、最大連續 %u B；內部 DRAM 可用 %u B、最大連續 %u B", ESP.getFreeHeap(),
+             ESP.getMinFreeHeap(), ESP.getMaxAllocHeap(), heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    return;
+  }
   if (strncmp(line, "horn", 4) == 0) {
     int n = 0;
     if (strcmp(line, "horn stop") == 0) {

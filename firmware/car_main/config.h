@@ -103,6 +103,8 @@ constexpr unsigned long PAD_DATA_TIMEOUT_MS = 500;
 constexpr unsigned long PAD_STALL_DISCONNECT_MS = 1500;
 // 要求斷開後過了這麼久，Bluepad32 還是回報已連線（藍牙沒有回應）→ 把 LOG 寫進 Flash 後自動重開機（車子本來就停著）
 constexpr unsigned long PAD_DISCONNECT_WAIT_MS = 1000;  // 實測兩次都斷不開，縮短讓車子早點重開機恢復
+// WiFi 模式（D33）：每隔這麼久確認一次藍牙沒在搜尋手把（搜尋會搶天線，手機連不上熱點、網頁載不完）
+constexpr unsigned long GAMEPAD_SCAN_CHECK_MS = 2000;
 // 連線時自動歸零：手把連上後取這段時間的平均當中心點，歸零完成前車子不會動
 constexpr unsigned long STICK_CENTER_SAMPLE_MS = 500;
 constexpr int STICK_CENTER_MAX_SPREAD = 40;   // 取樣期間變化超過這個值 → 判定搖桿在動，重新取樣
@@ -256,6 +258,9 @@ constexpr unsigned long DEBUG_STREAM_MS = 100;  // DEBUG_STREAM：給 tools/game
 // ===== Flash LOG（FEATURE_FLASH_LOG，見 logger.h）=====
 // 寫 Flash 會讓程式卡住數 ms～數十 ms，所以先存在 RAM，停車時才寫進 Flash
 constexpr size_t LOG_RAM_BUFFER_BYTES = 32768;      // RAM 暫存區大小：手把連著時不寫 Flash（D22），約可留最近 2～3 分鐘，滿了丟最舊的
+// WiFi 模式（D33）：沒有手把、本來就會寫 Flash，暫存用小的。32 KB 時 WiFi 開著只剩約 30 KB heap，
+// WiFi／lwip 配不到送出緩衝 → 網頁只送出 5.8 KB 就卡住、手機打不開（2026-12-02 實測）
+constexpr size_t LOG_RAM_BUFFER_BYTES_WIFI = 8192;
 constexpr size_t LOG_FILE_MAX_BYTES = 131072;       // 單一檔案上限（128 KB）；超過就換新檔，只保留前一個檔案
 constexpr unsigned long LOG_FLUSH_STOPPED_MS = 1000;  // 車子停住這麼久之後，把 RAM 暫存寫進 Flash
 constexpr size_t LOG_FLUSH_MIN_BYTES = 512;            // 停車時：有事件、或暫存超過這麼多、
@@ -281,9 +286,10 @@ constexpr unsigned long PHONE_CLIENT_TIMEOUT_MS = 5000;
 constexpr unsigned long PHONE_STATUS_MS = 200;  // 送車子狀態（距離、速度、電池）給手機的間隔
 // （D24 起拿掉 PHONE_KEEP_WIFI_WITH_GAMEPAD：手把在線時 WiFi 一律保持開著、手機只能看 LOG，
 //   因為執行中關 WiFi 曾讓系統當機。手把延遲變差的話看 LOG 的 hz）
-// 網頁（80 埠）連線（D28）：最多同時處理幾條（Safari 常一次開好幾條）、超過多久沒送完就關掉
-constexpr int PHONE_PAGE_SLOTS = 3;
-constexpr unsigned long PHONE_PAGE_TIMEOUT_MS = 5000;
+// 網頁（80 埠）連線（D28）：最多同時處理幾條（Safari 常一次開好幾條）、超過多久沒送完就關掉。
+// D33：3 條時 Safari 多開的連線會把正在送網頁的那條擠掉 → 改 5 條；天線忙時 12 KB 網頁 5 秒可能送不完 → 15 秒
+constexpr int PHONE_PAGE_SLOTS = 5;
+constexpr unsigned long PHONE_PAGE_TIMEOUT_MS = 15000;
 constexpr unsigned long PHONE_PAGE_CLOSE_WAIT_MS = 2000;  // 送完後等手機關連線最多這麼久（太早關，網頁可能沒送完）
 constexpr size_t PHONE_LOG_HISTORY_BYTES = 3072;  // 手機一連上就先補送最近這麼多 LOG
 constexpr size_t PHONE_TX_BUFFER_BYTES = 8192;    // 送給手機的資料先排在這裡；滿了就丟掉新的 LOG（不會卡住 loop）

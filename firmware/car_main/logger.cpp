@@ -358,11 +358,11 @@ void pollSerial() {
 
 }  // namespace
 
-void logBegin() {
+void logBegin(size_t ramBytes) {
 #if FEATURE_FLASH_LOG
-  // 一定要最先配置（每次開機同一個位址，D24）
-  ram = static_cast<char*>(malloc(LOG_RAM_BUFFER_BYTES));
-  ramCap = ram ? LOG_RAM_BUFFER_BYTES : 0;
+  // 一定要最先配置（每次開機同一個位址，D24；換無線模式時大小不同，那次重開機不補回，切換前已經寫進 Flash）
+  ram = static_cast<char*>(malloc(ramBytes));
+  ramCap = ram ? ramBytes : 0;
 
   // 上一次開機還沒寫進 Flash 的 LOG（D24）：不是開電源（RAM 內容是亂的）、而且檢查通過，才接著用
   esp_reset_reason_t reason = esp_reset_reason();
@@ -459,7 +459,9 @@ void logUpdate(bool vehicleStopped) {
 
   bool stoppedLongEnough = canWrite && now - stoppedSinceMs >= LOG_FLUSH_STOPPED_MS;
   bool worthWriting = eventPending || ramLen >= LOG_FLUSH_MIN_BYTES || now - lastFlushMs >= LOG_FLUSH_MAX_WAIT_MS;
-  if ((stoppedLongEnough && worthWriting) || (flashAllowed && ramLen >= LOG_FORCE_FLUSH_BYTES)) {
+  // 強制寫入門檻不超過暫存的 3/4（WiFi 模式暫存只有 8 KB，D33）
+  bool nearlyFull = ramLen >= min(LOG_FORCE_FLUSH_BYTES, ramCap * 3 / 4);
+  if ((stoppedLongEnough && worthWriting) || (flashAllowed && nearlyFull)) {
     flushChunk(LOG_FLUSH_CHUNK_BYTES);
   }
 #else

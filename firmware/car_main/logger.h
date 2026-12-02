@@ -18,8 +18,9 @@
 
 #include <stddef.h>
 
-// 在 setup() 裡、Serial.begin() 與 motorsBegin() 之後呼叫：掛載 Flash、記下開機原因
-void logBegin();
+// 在 setup() 裡、Serial.begin() 與 motorsBegin() 之後呼叫：掛載 Flash、記下開機原因。
+// ramBytes = RAM 暫存大小（藍牙模式 LOG_RAM_BUFFER_BYTES、WiFi 模式 LOG_RAM_BUFFER_BYTES_WIFI，D33）
+void logBegin(size_t ramBytes);
 
 // 記一筆事件：印到序列埠（「[tag] 訊息」，和以前的 Serial.printf 一樣），同時存進 LOG
 void logEvent(const char* tag, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
