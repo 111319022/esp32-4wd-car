@@ -46,8 +46,14 @@ constexpr int PIN_BUZZER = 22;      // 5 V 蜂鳴器，經 S8050 驅動（D31）
 // false = 有源蜂鳴器（背面封膠）：按住只會單音嗶，音量只能靠硬體調
 // true  = 無源蜂鳴器（背面看得到電路板）：按住播台灣垃圾車的〈給愛麗絲〉，音量可用 BUZZER_VOLUME_PCT 調
 // 裝錯種類：有源設成 true 會變成沙沙聲；無源設成 false 只會「喀」一聲
-constexpr bool BUZZER_PASSIVE = false;          // 2026-12-02 裝的是有源；換無源後改 true
-constexpr int BUZZER_VOLUME_PCT = 30;           // 1～100（只對無源有效）：100 = 最大聲，太吵就調小
+constexpr bool BUZZER_PASSIVE = true;           // 2026-12-02 換成無源（原本的有源播不出旋律）
+// 音量（只對無源有效）：1～100，用 PWM 占空比調，100 = 占空比 50%。
+// 注意：調小不只變小聲，聲音也會變尖、變薄（細方波的高頻泛音多）。2026-12-02 用 30 聽起來太尖 → 改 100。
+// 還是太大聲，建議在蜂鳴器 ＋ 串一顆 47～100Ω（音色不變），或用序列埠「horn vol <n>」邊聽邊試
+constexpr int BUZZER_VOLUME_PCT = 100;
+// 音高偏移（半音）：負數 = 整首降低，例如 -5 = 再降純四度。序列埠「horn pitch <n>」可以邊聽邊試
+constexpr int BUZZER_PITCH_SHIFT = 0;
+constexpr unsigned long BUZZER_TEST_MS = 13000;  // 序列埠「horn」試播多久（約兩遍），不用連手把
 constexpr unsigned long BUZZER_MELODY_UNIT_MS = 130;  // 一個十六分音符幾 ms：越小越快
 constexpr unsigned long BUZZER_NOTE_GAP_MS = 20;      // 每個音尾巴的空白，讓連續的音分得開
 constexpr int BUZZER_LEDC_CHANNEL = 4;  // arduino-esp32 2.x 用：馬達用 LEDC 0、1（計時器 0），蜂鳴器用 4（計時器 2），頻率互不影響

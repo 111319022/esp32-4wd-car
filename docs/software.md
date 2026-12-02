@@ -6,7 +6,7 @@
 
 | 檔案 | 負責 | 對外函式 |
 |---|---|---|
-| `car_main.ino` | setup／loop、模式切換、手動混控、防撞輔助、電池保護、除錯輸出、序列埠 `uturn` 指令 | — |
+| `car_main.ino` | setup／loop、模式切換、手動混控、防撞輔助、電池保護、除錯輸出、序列埠 `uturn`／`radio`／`horn` 指令 | — |
 | `config.h` | 腳位、功能開關、所有可調參數 | — |
 | `motors.*` | L298N 坦克式驅動 | `motorsBegin`、`motorsSet`、`motorsSetPercent`、`motorsStop` |
 | `sonar.*` | 三顆 HC-SR04 輪流測距 | `sonarBegin`、`sonarUpdate`、`sonarCm` |
@@ -279,6 +279,10 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 | `log info` | 顯示開機次數、兩個檔案大小、RAM 暫存用量 |
 | `log clear` | 刪除兩個檔案與暫存 |
 | `log reboot` | 測試用：不寫 Flash 直接重開機，下次開機應出現「補回第 #N 次開機…」（D24） |
+| `uturn`／`uturn <ms>` | 顯示／暫時改快速掉頭的轉動時間（D27） |
+| `radio bt`／`radio wifi` | 切換無線模式並重開機（D30） |
+| `horn`／`horn stop` | 從頭試播喇叭旋律 13 秒（不用連手把、不會動馬達）／停止（D32） |
+| `horn vol <1～100>`／`horn pitch <半音>` | 暫時改喇叭音量／音高（負數 = 降低）並試播；重開機回到 `BUZZER_VOLUME_PCT`／`BUZZER_PITCH_SHIFT`。音量調低會變尖 |
 
 監看網頁的「下載車上 LOG」就是送 `log dump`，收完存成 `car_flash_log_<時間>.txt`。
 

@@ -130,7 +130,26 @@ void setup() {
 //   uturn        顯示目前的 180 度轉動時間
 //   uturn <ms>   改轉動時間（重開機回到 config.h 的 UTURN_SPIN_MS；試準了要寫回 config.h）
 //   radio bt／radio wifi   切換無線模式並重開機（D30；按鈕還沒裝時不切換）
+//   horn／horn stop        試播喇叭旋律（不用連手把、不會動馬達）／停止
+//   horn vol <1～100>       暫時改音量；horn pitch <半音>  暫時改音高（負數 = 降低）；改完會從頭試播
 void handleCommand(const char* line) {
+  if (strncmp(line, "horn", 4) == 0) {
+    int n = 0;
+    if (strcmp(line, "horn stop") == 0) {
+      extrasHornTest(false);
+      logEvent("horn", "停止試播");
+      return;
+    }
+    if (sscanf(line + 4, " vol %d", &n) == 1) {
+      extrasHornSetVolume(n);
+    } else if (sscanf(line + 4, " pitch %d", &n) == 1) {
+      extrasHornSetPitch(n);
+    }
+    extrasHornTest(true);
+    logEvent("horn", "試播 %lu 秒：音量 %d、音高 %+d 半音（重開機回到 config.h 的 %d／%+d；聽好了請寫回 BUZZER_VOLUME_PCT／BUZZER_PITCH_SHIFT）",
+             BUZZER_TEST_MS / 1000, extrasHornVolume(), extrasHornPitch(), BUZZER_VOLUME_PCT, BUZZER_PITCH_SHIFT);
+    return;
+  }
   if (strcmp(line, "radio bt") == 0) {
     radioSwitchTo(RadioMode::BLUETOOTH, "序列埠指令");
     return;
@@ -150,7 +169,7 @@ void handleCommand(const char* line) {
     }
     return;
   }
-  Serial.println("指令：log dump／log info／log clear／log reboot、uturn（顯示）／uturn <ms>（改掉頭轉動時間）、radio bt／radio wifi");
+  Serial.println("指令：log dump／log info／log clear／log reboot、uturn（顯示）／uturn <ms>（改掉頭轉動時間）、radio bt／radio wifi、horn／horn stop／horn vol <n>／horn pitch <n>（試播、調喇叭）");
 }
 
 // 按下掉頭鍵（D27）：只在手動模式；掉頭中再按一次就取消

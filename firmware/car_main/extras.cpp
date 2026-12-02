@@ -9,24 +9,26 @@ bool headlightOn = false;
 
 #if FEATURE_BUZZER
 // ===== 喇叭旋律（D32，只有 BUZZER_PASSIVE = true 才用）=====
-// 台灣垃圾車的〈給愛麗絲〉（貝多芬，公有領域）開頭一段，比原曲高一個八度（蜂鳴器在 500～1500 Hz 比較清楚）。
-// len 是幾個十六分音符；hz = 0 是休止符。按住喇叭鍵從頭播、播完接著重複，放開就停。
+// 台灣垃圾車的〈給愛麗絲〉（貝多芬，公有領域）開頭一段。
+// 原曲 A 小調；第一版高一個八度（523～1319 Hz）太高，2026-12-02 整首降純四度成 E 小調（392～988 Hz）。
+// （中間試過自編「蠻橫無理，我愛一七零」，使用者決定維持垃圾車）
+// len 是幾個十六分音符（BUZZER_MELODY_UNIT_MS）；hz = 0 是休止符。按住喇叭鍵從頭播、播完重複，放開就停。
 struct Note {
   uint16_t hz;
   uint8_t len;
 };
-constexpr uint16_t C5 = 523, E5 = 659, GS5 = 831, A5 = 880, B5 = 988;
-constexpr uint16_t C6 = 1047, D6 = 1175, DS6 = 1245, E6 = 1319, REST = 0;
+constexpr uint16_t G4 = 392, B4 = 494, DS5 = 622, E5 = 659, FS5 = 740;
+constexpr uint16_t G5 = 784, A5 = 880, AS5 = 932, B5 = 988, REST = 0;
 constexpr Note MELODY[] = {
-    {E6, 1}, {DS6, 1},                                         // 弱起
-    {E6, 1}, {DS6, 1}, {E6, 1}, {B5, 1}, {D6, 1}, {C6, 1},     // 1
-    {A5, 2}, {REST, 1}, {C5, 1}, {E5, 1}, {A5, 1},             // 2
-    {B5, 2}, {REST, 1}, {E5, 1}, {GS5, 1}, {B5, 1},            // 3
-    {C6, 2}, {REST, 1}, {E5, 1}, {E6, 1}, {DS6, 1},            // 4
-    {E6, 1}, {DS6, 1}, {E6, 1}, {B5, 1}, {D6, 1}, {C6, 1},     // 5
-    {A5, 2}, {REST, 1}, {C5, 1}, {E5, 1}, {A5, 1},             // 6
-    {B5, 2}, {REST, 1}, {E5, 1}, {C6, 1}, {B5, 1},             // 7
-    {A5, 4}, {REST, 2},                                        // 8（重複前停一下）
+    {B5, 1}, {AS5, 1},                                         // 弱起
+    {B5, 1}, {AS5, 1}, {B5, 1}, {FS5, 1}, {A5, 1}, {G5, 1},    // 1
+    {E5, 2}, {REST, 1}, {G4, 1}, {B4, 1}, {E5, 1},             // 2
+    {FS5, 2}, {REST, 1}, {B4, 1}, {DS5, 1}, {FS5, 1},          // 3
+    {G5, 2}, {REST, 1}, {B4, 1}, {B5, 1}, {AS5, 1},            // 4
+    {B5, 1}, {AS5, 1}, {B5, 1}, {FS5, 1}, {A5, 1}, {G5, 1},    // 5
+    {E5, 2}, {REST, 1}, {G4, 1}, {B4, 1}, {E5, 1},             // 6
+    {FS5, 2}, {REST, 1}, {B4, 1}, {G5, 1}, {FS5, 1},           // 7
+    {E5, 4}, {REST, 2},                                        // 8（重複前停一下）
 };
 constexpr size_t MELODY_LEN = sizeof(MELODY) / sizeof(MELODY[0]);
 constexpr int BUZZER_LEDC_BITS = 10;  // 占空比 0～1023；512 = 50% = 最大聲
@@ -35,6 +37,17 @@ bool melodyPlaying = false;
 bool noteSounding = false;
 size_t noteIndex = 0;
 unsigned long noteStartMs = 0;
+
+// 序列埠可以暫時改（重開機回到 config.h）
+int volumePct = BUZZER_VOLUME_PCT;
+int pitchShift = BUZZER_PITCH_SHIFT;
+bool testing = false;            // 序列埠「horn」試播中（不用連手把，只會響蜂鳴器、不會動馬達）
+unsigned long testStartMs = 0;
+
+bool testActive() {
+  if (testing && millis() - testStartMs >= BUZZER_TEST_MS) testing = false;
+  return testing;
+}
 
 // arduino-esp32 2.x 和 3.x 的 LEDC API 不同（同 motors.cpp）
 void toneOut(uint16_t hz) {
@@ -46,13 +59,14 @@ void toneOut(uint16_t hz) {
 #endif
     return;
   }
-  // 音量：占空比越小越小聲（無源蜂鳴器 50% 最大聲）
-  uint32_t duty = (uint32_t)(1 << (BUZZER_LEDC_BITS - 1)) * constrain(BUZZER_VOLUME_PCT, 1, 100) / 100;
+  uint32_t freq = (uint32_t)lroundf(hz * powf(2.0f, pitchShift / 12.0f));
+  // 音量：占空比越小越小聲，但也越尖（無源蜂鳴器 50% 最大聲、聲音最圓）
+  uint32_t duty = (uint32_t)(1 << (BUZZER_LEDC_BITS - 1)) * constrain(volumePct, 1, 100) / 100;
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-  ledcChangeFrequency(PIN_BUZZER, hz, BUZZER_LEDC_BITS);
+  ledcChangeFrequency(PIN_BUZZER, freq, BUZZER_LEDC_BITS);
   ledcWrite(PIN_BUZZER, duty);
 #else
-  ledcSetup(BUZZER_LEDC_CHANNEL, hz, BUZZER_LEDC_BITS);
+  ledcSetup(BUZZER_LEDC_CHANNEL, freq, BUZZER_LEDC_BITS);
   ledcWrite(BUZZER_LEDC_CHANNEL, duty);
 #endif
 }
@@ -130,10 +144,12 @@ void extrasUpdate(bool lightTogglePressed, bool hornHeld, bool stopped, bool rev
 
 #if FEATURE_BUZZER
   // 喇叭純手動（D31）：只有按住手把喇叭鍵或手機「喇叭」鈕才響，車子不會自己叫（後退、警示都不響）
+  // （序列埠「horn」試播是人在電腦前手動下的指令，也算手動）
+  bool on = hornHeld || testActive();
   if (BUZZER_PASSIVE) {
-    melodyUpdate(hornHeld);  // 無源：按住播垃圾車旋律（D32）
+    melodyUpdate(on);  // 無源：按住播垃圾車旋律（D32）
   } else {
-    digitalWrite(PIN_BUZZER, hornHeld ? HIGH : LOW);  // 有源：只能單音嗶
+    digitalWrite(PIN_BUZZER, on ? HIGH : LOW);  // 有源：只能單音嗶
   }
 #else
   (void)hornHeld;
@@ -147,10 +163,58 @@ void extrasOff() {
   digitalWrite(PIN_BRAKELIGHT, LOW);
 #endif
 #if FEATURE_BUZZER
+  // 沒有遙控時（斷線、送 LOG）喇叭一律停；只有序列埠試播例外（只響蜂鳴器、不會動馬達）
+  bool on = testActive();
   if (BUZZER_PASSIVE) {
-    stopMelody();
+    melodyUpdate(on);
   } else {
-    digitalWrite(PIN_BUZZER, LOW);
+    digitalWrite(PIN_BUZZER, on ? HIGH : LOW);
   }
+#endif
+}
+
+void extrasHornTest(bool start) {
+#if FEATURE_BUZZER
+  if (start) {
+    if (BUZZER_PASSIVE) stopMelody();  // 從頭播
+    testing = true;
+    testStartMs = millis();
+  } else {
+    testing = false;
+  }
+#else
+  (void)start;
+#endif
+}
+
+void extrasHornSetVolume(int pct) {
+#if FEATURE_BUZZER
+  volumePct = constrain(pct, 1, 100);
+#else
+  (void)pct;
+#endif
+}
+
+void extrasHornSetPitch(int semitones) {
+#if FEATURE_BUZZER
+  pitchShift = constrain(semitones, -24, 24);
+#else
+  (void)semitones;
+#endif
+}
+
+int extrasHornVolume() {
+#if FEATURE_BUZZER
+  return volumePct;
+#else
+  return 0;
+#endif
+}
+
+int extrasHornPitch() {
+#if FEATURE_BUZZER
+  return pitchShift;
+#else
+  return 0;
 #endif
 }

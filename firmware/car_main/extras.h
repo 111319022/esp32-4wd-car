@@ -9,3 +9,10 @@ void extrasUpdate(bool lightTogglePressed, bool hornHeld, bool stopped, bool rev
 
 // 立刻關掉所有燈和蜂鳴器（例如手把斷線時）
 void extrasOff();
+
+// 喇叭調音（序列埠「horn」指令用；改的值重開機回到 config.h 的 BUZZER_VOLUME_PCT／BUZZER_PITCH_SHIFT）
+void extrasHornTest(bool start);          // true = 從頭試播 BUZZER_TEST_MS（不用連手把、不會動馬達）；false = 停
+void extrasHornSetVolume(int pct);        // 1～100
+void extrasHornSetPitch(int semitones);   // 半音，負數 = 降低
+int extrasHornVolume();
+int extrasHornPitch();
