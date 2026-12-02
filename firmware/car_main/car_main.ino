@@ -47,6 +47,52 @@ void updateSpeedEstimate(int leftPct, int rightPct, bool brake) {
 }
 AutoState prevAutoState = AutoState::CRUISE;
 bool batteryNoticeLogged = false;
+unsigned long lastSagEpisodes = 0;
+
+// 軟啟動（D26）：馬達輸出每秒最多增加 MOTOR_RAMP_UP_PCT_PER_S %，減速、停車立刻生效；
+// 反轉時先停 MOTOR_REVERSE_PAUSE_MS。全速起步、全速反轉的瞬間電流最大，容易讓 ESP32 BROWNOUT
+struct Ramp {
+  float out = 0;
+  int lastDir = 0;                 // 最近一次在轉的方向（1 前進、-1 後退）
+  unsigned long lastMovingMs = 0;  // 最近一次在轉的時間
+
+  // （寫成成員函式：Arduino 自動產生的函式宣告會排在 struct 前面，參數用到 Ramp 會編譯失敗）
+  int step(int target, float dtMs, unsigned long now) {
+    if (target == 0) {
+      out = 0;
+      return 0;
+    }
+    int dir = target > 0 ? 1 : -1;
+    if (out != 0 && (out > 0 ? 1 : -1) != dir) out = 0;  // 反轉：先降到 0
+    if (out == 0 && dir == -lastDir && now - lastMovingMs < MOTOR_REVERSE_PAUSE_MS) return 0;
+    if (abs(target) <= fabsf(out)) {
+      out = target;  // 減速：立刻
+    } else {
+      out += dir * (MOTOR_RAMP_UP_PCT_PER_S * dtMs / 1000.0f);
+      if (fabsf(out) > abs(target)) out = target;
+    }
+    if (out != 0) {
+      lastDir = dir;
+      lastMovingMs = now;
+    }
+    return static_cast<int>(out);
+  }
+};
+Ramp rampL, rampR;
+unsigned long lastRampMs = 0;
+
+void rampOutput(int& leftPct, int& rightPct) {
+  unsigned long now = millis();
+  float dtMs = min(static_cast<float>(now - lastRampMs), 50.0f);  // loop 偶爾卡很久時不要一次跳太多
+  lastRampMs = now;
+  leftPct = rampL.step(leftPct, dtMs, now);
+  rightPct = rampR.step(rightPct, dtMs, now);
+}
+
+void rampReset() {
+  rampL.out = rampR.out = 0;
+  lastRampMs = millis();
+}
 
 void setup() {
   Serial.setTxBufferSize(4096);  // 加大傳送緩衝：印東西時不會卡住 loop，也讓 LOG 能分段送出
@@ -151,6 +197,12 @@ bool manualDrive(const GamepadState& gp, int leftCm, int centerCm, int rightCm, 
   leftPct = constrain(throttle + steer, -100, 100) * limit / 100;
   rightPct = constrain(throttle - steer, -100, 100) * limit / 100;
 
+  // 頂住障礙物（D26）：原地轉、後退時輪子容易卡住，電流暴增 → BROWNOUT，所以限制輸出
+  if (min(centerCm, min(leftCm, rightCm)) < ASSIST_NEAR_CM) {
+    leftPct = constrain(leftPct, -ASSIST_NEAR_CAP_PCT, ASSIST_NEAR_CAP_PCT);
+    rightPct = constrain(rightPct, -ASSIST_NEAR_CAP_PCT, ASSIST_NEAR_CAP_PCT);
+  }
+
   if (brake) leftPct = rightPct = 0;
   return brake;
 }
@@ -183,16 +235,24 @@ void logSnapshotIfDue(const GamepadState& gp, int leftCm, int centerCm, int righ
   // esc = 開機以來自動模式因為在同一區打轉而脫困幾次（D20 行為記憶）
   // gh = 各顆被擋掉的假回音次數（突然變近、下一次沒證實；很高 = 超音波歪了照到輪子／地板，或互相干擾）
   // rb = 這段時間送了幾次震動給手把；fw = 這段時間單次寫 Flash 最久幾 ms（D21：找手把資料停住的原因）
+  // vmin = 這段時間電池最低瞬間電壓（每 2 ms 量一次；0 = 沒接電池）；pw = 馬達 PWM 最低被壓到幾 %（D26 供電保護）
+  BatteryPowerStats power = batteryTakePowerStats();
+  if (power.sagEpisodes != lastSagEpisodes) {
+    logEvent("power", "電池瞬間掉到 %.2f V（門檻 %.1f V）：馬達 PWM 暫時壓到 %d%%（開機以來第 %lu 次）", power.minVolts,
+             POWER_SAG_V, power.minScalePct, power.sagEpisodes);
+    lastSagEpisodes = power.sagEpisodes;
+  }
   unsigned long padCount = gamepadTakeUpdateCount();
   unsigned long phoneCount = phoneTakeUpdateCount();
   unsigned long hz = (gamepadPresent() ? padCount : phoneCount) * 1000 / max(elapsed, 1UL);
-  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu ph=%s ne=%lu/%lu/%lu gh=%lu/%lu/%lu esc=%lu rb=%lu fw=%lu",
+  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu ph=%s ne=%lu/%lu/%lu gh=%lu/%lu/%lu esc=%lu rb=%lu fw=%lu vmin=%.2f pw=%d",
               gp.connected,
               inputName(), mode == DriveMode::AUTO ? "AUTO" : "MAN", autopilotStateName(), gp.throttle, gp.steer,
               gp.boost, leftPct, rightPct, leftCm, centerCm, rightCm, batteryVolts(), hz, maxLoopUs / 1000,
               phoneStatusName(), sonarTakeDropouts(SONAR_LEFT), sonarTakeDropouts(SONAR_CENTER),
               sonarTakeDropouts(SONAR_RIGHT), sonarTakeGhosts(SONAR_LEFT), sonarTakeGhosts(SONAR_CENTER),
-              sonarTakeGhosts(SONAR_RIGHT), autopilotEscapeCount(), gamepadTakeRumbleCount(), logTakeMaxFlashWriteMs());
+              sonarTakeGhosts(SONAR_RIGHT), autopilotEscapeCount(), gamepadTakeRumbleCount(), logTakeMaxFlashWriteMs(),
+              power.minVolts, power.minScalePct);
   maxLoopUs = 0;
 }
 
@@ -248,6 +308,7 @@ void loop() {
     mode = DriveMode::MANUAL;
     prevAssistBlock = false;
     motorsStop();
+    rampReset();
     extrasOff();
     updateSpeedEstimate(0, 0, false);
   } else {
@@ -282,7 +343,9 @@ void loop() {
 
     if (brake) {
       motorsBrake();  // 防撞輔助剛擋下前進：短路煞車，比滑行停得快
+      rampReset();
     } else {
+      rampOutput(leftPct, rightPct);  // 軟啟動、反轉先停一下（D26）
       motorsSetPercent(leftPct, rightPct);
     }
     updateSpeedEstimate(leftPct, rightPct, brake);

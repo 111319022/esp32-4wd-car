@@ -171,6 +171,24 @@ constexpr float BATTERY_CRITICAL_V = 6.6f;     // 3.3 V／顆：停車保護電�
 constexpr unsigned long BATTERY_CRITICAL_HOLD_MS = 3000;  // 連續低於 CRITICAL 這麼久就鎖定停車，重開機才解除
 constexpr float BATTERY_ABSENT_V = 5.0f;       // 低於此值視為沒接電池（只插 USB），不鎖定
 
+// ===== 供電保護（D26：撞到、頂住時馬達電流暴增 → 電池電壓被拉低 → L298N 的 5V 掉下去 → ESP32 BROWNOUT）=====
+// 電池電壓每 POWER_SAMPLE_MS 量一次（獨立的工作，不受 loop 被超音波卡住影響）；
+// 瞬間電壓低於 POWER_SAG_V 就把馬達 PWM 往下壓（每次量到再壓 POWER_SAG_STEP，最低 POWER_SAG_MIN_SCALE），
+// 回到 POWER_SAG_RELEASE_V 以上再以每秒 POWER_SAG_RECOVER_PER_S 慢慢放開。只插 USB（沒接電池）時不作用
+constexpr unsigned long POWER_SAMPLE_MS = 2;
+constexpr float POWER_SAG_V = 6.8f;          // 初始值：看 LOG 快照的 vmin（每秒最低電壓）再調
+constexpr float POWER_SAG_RELEASE_V = 7.0f;
+constexpr float POWER_SAG_STEP = 0.1f;       // 每次低於門檻，PWM 比例再減這麼多（2 ms 一次，約 16 ms 壓到最低）
+constexpr float POWER_SAG_MIN_SCALE = 0.25f; // 最多壓到原本 PWM 的 25%
+constexpr float POWER_SAG_RECOVER_PER_S = 1.0f;
+// 軟啟動：馬達輸出每秒最多增加這麼多 %（0 → 85% 約 0.3 秒）；減速、停車照樣立刻生效
+constexpr int MOTOR_RAMP_UP_PCT_PER_S = 300;
+// 反轉（前進 ↔ 後退）時先停這麼久再往反方向加速：馬達還在轉時直接反轉，電流比卡住還大
+constexpr unsigned long MOTOR_REVERSE_PAUSE_MS = 80;
+// 頂住障礙物（任一顆超音波小於 ASSIST_NEAR_CM）時，手動模式的原地轉／後退輸出最多 ASSIST_NEAR_CAP_PCT
+constexpr int ASSIST_NEAR_CM = 10;
+constexpr int ASSIST_NEAR_CAP_PCT = 50;
+
 // ===== 除錯輸出 =====
 constexpr unsigned long DEBUG_SERIAL_MS = 200;  // DEBUG_SERIAL：給人看的狀態行間隔
 constexpr unsigned long DEBUG_STREAM_MS = 100;  // DEBUG_STREAM：給 tools/gamepad_monitor.html 讀的「GP ...」行間隔

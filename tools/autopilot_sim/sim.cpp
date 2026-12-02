@@ -344,6 +344,7 @@ int latchedStop = 0, latchedSide = 0;
 unsigned long lastBrake = 0;
 bool lastBrakeValid = false;
 double estSpeed = 0;  // 對應 car_main.ino 的 estSpeedPct
+double rampOutL = 0, rampOutR = 0;  // D26 軟啟動（rampSim）
 int blockEvents = 0;
 
 void resetManual() {
@@ -351,6 +352,7 @@ void resetManual() {
   lastBrakeValid = false;
   estSpeed = 0;
   blockEvents = 0;
+  rampOutL = rampOutR = 0;
 }
 
 // 目前版本（D20）：停車距離依車速（正前 ASSIST_STOP_MIN_CM～ASSIST_STOP_CM、側邊 10～ASSIST_SIDE_STOP_MAX_CM）、減速區 ASSIST_SLOW_CM
@@ -391,8 +393,26 @@ ManualOut manualNew(int throttle, int steer, int dl, int dc, int dr, int limit) 
   }
   ManualOut o{constrain(throttle + steer, -100, 100) * limit / 100, constrain(throttle - steer, -100, 100) * limit / 100,
               brake};
+  // D26：頂住障礙物時限制輸出
+  if (std::min(dc, std::min(dl, dr)) < ASSIST_NEAR_CM) {
+    o.l = constrain(o.l, -ASSIST_NEAR_CAP_PCT, ASSIST_NEAR_CAP_PCT);
+    o.r = constrain(o.r, -ASSIST_NEAR_CAP_PCT, ASSIST_NEAR_CAP_PCT);
+  }
   if (brake) o.l = o.r = 0;
   return o;
+}
+
+// D26 軟啟動（car_main.ino 的 Ramp 簡化版：只做加速限制，模擬一步 10 ms；測試都是直線，不會反轉）
+int rampSim(double& out, int target) {
+  if (target == 0 || (out != 0 && (out > 0) != (target > 0))) out = 0;
+  if (target == 0) return 0;
+  if (std::abs(target) <= std::abs(out)) {
+    out = target;
+  } else {
+    out += (target > 0 ? 1 : -1) * MOTOR_RAMP_UP_PCT_PER_S * 10.0 / 1000.0;
+    if (std::abs(out) > std::abs(target)) out = target;
+  }
+  return static_cast<int>(out);
 }
 
 // D19 版（2026-12-01 第一版）：正前固定 25 cm、側邊 15 cm、減速區 70 cm
@@ -442,6 +462,14 @@ ManualOut manualStep(Logic logic, int throttle, int steer, const Sonar& s, int l
   ManualOut o = logic == Logic::NEW   ? manualNew(throttle, steer, s.dist[0], s.dist[1], s.dist[2], limit)
                 : logic == Logic::D19 ? manualD19(throttle, steer, s.dist[0], s.dist[1], s.dist[2], limit)
                                       : manualOld(throttle, steer, s.dist[0], s.dist[1], s.dist[2], limit);
+  if (logic == Logic::NEW) {
+    if (o.brake) {
+      rampOutL = rampOutR = 0;
+    } else {
+      o.l = rampSim(rampOutL, o.l);
+      o.r = rampSim(rampOutR, o.r);
+    }
+  }
   updateSpeed(o);
   return o;
 }

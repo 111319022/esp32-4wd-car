@@ -186,6 +186,8 @@ CRUISE 每一圈：
 
 電池電壓有平滑處理，馬達起步時的瞬間壓降不會被誤判成沒電。
 
+**供電保護（D26）**：撞到、頂住、全速起步／反轉時馬達電流暴增，電池被拉低會讓 L298N 的 5V 掉下去、ESP32 BROWNOUT。`battery.cpp` 的取樣工作（核心 1、優先權 5）每 `POWER_SAMPLE_MS`（2 ms）量一次瞬間電壓：低於 `POWER_SAG_V`（6.8 V）就呼叫 `motorsSetPowerScale()` 把 PWM 比例每次減 `POWER_SAG_STEP`（最低 `POWER_SAG_MIN_SCALE` 25%），回到 `POWER_SAG_RELEASE_V`（7.0 V）以上每秒放開 `POWER_SAG_RECOVER_PER_S`。沒接電池時不作用。ADC 只在取樣工作裡讀，`batteryUpdate()` 用它的最新值做平滑。另外主程式送出馬達指令前經過軟啟動（`Ramp`：每秒最多加 `MOTOR_RAMP_UP_PCT_PER_S` %、減速立刻、反轉先停 `MOTOR_REVERSE_PAUSE_MS`），手動模式任一顆超音波 < `ASSIST_NEAR_CM` 時輸出最多 `ASSIST_NEAR_CAP_PCT` %。LOG 快照 `vmin=` 最低瞬間電壓、`pw=` PWM 最低比例；開始壓 PWM 時記 `[power]` 事件。
+
 為什麼要鎖定：停車後電池不再出力，電壓會回升到 6.6 V 以上；不鎖定的話車子會「跑 → 壓降 → 停 → 回升 → 又跑」反覆循環，持續過度放電。鎖定後序列埠會印出 `[battery] ... 停車鎖定`。
 電壓低於 `BATTERY_ABSENT_V`（5.0 V）視為沒接電池（例如燒錄時只插 USB、電池開關關著），這時不會開車但也不鎖定，打開電池開關就能正常使用。
 
