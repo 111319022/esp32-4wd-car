@@ -116,7 +116,8 @@ constexpr bool GAMEPAD_RUMBLE_ENABLED = false;
 // 沒有陀螺儀，用「原地轉固定時間」當作 180 度：UTURN_SPIN_MS 一定要在實際場地的地上校正
 // （序列埠送「uturn 650」可以不重新燒錄就改，試準了再寫回這裡）。之後加 MPU6050 再改成量角度
 constexpr int UTURN_SPIN_PCT = 70;               // 原地轉的速度（左右輪一前一後）
-constexpr unsigned long UTURN_SPIN_MS = 650;     // 轉 180 度要多久（初始值，待實測）
+// 2026-12-02 實測：650 ms（7.7 V 時實轉約 620 ms）只轉了約 50 度。扣掉軟啟動 0.23 秒加速，推算 180 度約 2000 ms
+constexpr unsigned long UTURN_SPIN_MS = 2000;    // 轉 180 度要多久（推算值，待實測再微調）
 constexpr unsigned long UTURN_SPIN_MIN_MS = 150; // 序列埠調整的範圍
 constexpr unsigned long UTURN_SPIN_MAX_MS = 3000;
 constexpr float UTURN_REF_V = 7.4f;              // UTURN_SPIN_MS 是在這個電池電壓下量的；電壓越低轉越久
@@ -201,15 +202,17 @@ constexpr float BATTERY_ABSENT_V = 5.0f;       // 低於此值視為沒接電池
 // false = 回到 D26 以前：loop 每 100 ms 讀一次電壓，不壓 PWM（軟啟動、頂住限制照樣作用）
 constexpr bool POWER_SAG_GUARD_ENABLED = true;
 constexpr unsigned long POWER_SAMPLE_MS = 2;
-constexpr float POWER_SAG_V = 6.8f;          // 初始值：看 LOG 快照的 vmin（每秒最低電壓）再調
-constexpr float POWER_SAG_RELEASE_V = 7.0f;
-constexpr float POWER_SAG_STEP = 0.1f;       // 每次低於門檻，PWM 比例再減這麼多（2 ms 一次，約 16 ms 壓到最低）
+// 2026-12-02 #100：倒退＋轉彎時掉到 6.15 V（壓到 60%），1 秒內又一次 BROWNOUT → 提早、加快壓（平常開車 vmin 約 7.05～7.3 V）
+constexpr float POWER_SAG_V = 6.9f;
+constexpr float POWER_SAG_RELEASE_V = 7.1f;
+constexpr float POWER_SAG_STEP = 0.2f;       // 每次低於門檻，PWM 比例再減這麼多（2 ms 一次，約 8 ms 壓到最低）
 constexpr float POWER_SAG_MIN_SCALE = 0.25f; // 最多壓到原本 PWM 的 25%
 constexpr float POWER_SAG_RECOVER_PER_S = 1.0f;
 // 軟啟動：馬達輸出每秒最多增加這麼多 %（0 → 85% 約 0.3 秒）；減速、停車照樣立刻生效
 constexpr int MOTOR_RAMP_UP_PCT_PER_S = 300;
 // 反轉（前進 ↔ 後退）時先停這麼久再往反方向加速：馬達還在轉時直接反轉，電流比卡住還大
-constexpr unsigned long MOTOR_REVERSE_PAUSE_MS = 80;
+// 2026-12-02 #100：前進中直接拉倒退＋轉彎掉到 6.15 V → 80 ms 加長到 200 ms，讓馬達先慢下來
+constexpr unsigned long MOTOR_REVERSE_PAUSE_MS = 200;
 // 頂住障礙物（任一顆超音波小於 ASSIST_NEAR_CM）時，手動模式的原地轉／後退輸出最多 ASSIST_NEAR_CAP_PCT
 constexpr int ASSIST_NEAR_CM = 10;
 constexpr int ASSIST_NEAR_CAP_PCT = 50;
