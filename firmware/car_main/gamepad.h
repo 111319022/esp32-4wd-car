@@ -30,6 +30,9 @@ unsigned long gamepadTakeUpdateCount();
 // 從上次呼叫到現在，送了幾次震動指令給手把（給快照的 rb= 欄位，D21 除錯用）
 unsigned long gamepadTakeRumbleCount();
 
+// 使用中手把的電量（0～100 %）；沒有手把或手把沒回報為 -1（D28：查連線變差是不是手把快沒電）
+int gamepadBatteryPct();
+
 // 手把資料停住、主動斷開後藍牙仍沒回應（D21）：主程式要停車、寫 LOG，然後重開機
 bool gamepadNeedsRestart();
 

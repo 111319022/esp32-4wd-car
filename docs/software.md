@@ -205,7 +205,7 @@ CRUISE 每一圈：
 
 電池電壓有平滑處理，馬達起步時的瞬間壓降不會被誤判成沒電。
 
-**供電保護（D26）**：撞到、頂住、全速起步／反轉時馬達電流暴增，電池被拉低會讓 L298N 的 5V 掉下去、ESP32 BROWNOUT。`battery.cpp` 的取樣工作（核心 1、優先權 5）每 `POWER_SAMPLE_MS`（2 ms）量一次瞬間電壓：低於 `POWER_SAG_V`（6.8 V）就呼叫 `motorsSetPowerScale()` 把 PWM 比例每次減 `POWER_SAG_STEP`（最低 `POWER_SAG_MIN_SCALE` 25%），回到 `POWER_SAG_RELEASE_V`（7.0 V）以上每秒放開 `POWER_SAG_RECOVER_PER_S`。沒接電池時不作用。ADC 只在取樣工作裡讀，`batteryUpdate()` 用它的最新值做平滑。另外主程式送出馬達指令前經過軟啟動（`Ramp`：每秒最多加 `MOTOR_RAMP_UP_PCT_PER_S` %、減速立刻、反轉先停 `MOTOR_REVERSE_PAUSE_MS`），手動模式任一顆超音波 < `ASSIST_NEAR_CM` 時輸出最多 `ASSIST_NEAR_CAP_PCT` %。LOG 快照 `vmin=` 最低瞬間電壓、`pw=` PWM 最低比例；開始壓 PWM 時記 `[power]` 事件。
+**供電保護（D26）**：撞到、頂住、全速起步／反轉時馬達電流暴增，電池被拉低會讓 L298N 的 5V 掉下去、ESP32 BROWNOUT。`battery.cpp` 的取樣工作（核心 1、優先權 5）每 `POWER_SAMPLE_MS`（2 ms）量一次瞬間電壓：低於 `POWER_SAG_V`（6.8 V）就呼叫 `motorsSetPowerScale()` 把 PWM 比例每次減 `POWER_SAG_STEP`（最低 `POWER_SAG_MIN_SCALE` 25%），回到 `POWER_SAG_RELEASE_V`（7.0 V）以上每秒放開 `POWER_SAG_RECOVER_PER_S`。沒接電池時不作用。ADC 只在取樣工作裡讀，`batteryUpdate()` 用它的最新值做平滑。另外主程式送出馬達指令前經過軟啟動（`Ramp`：每秒最多加 `MOTOR_RAMP_UP_PCT_PER_S` %、減速立刻、反轉先停 `MOTOR_REVERSE_PAUSE_MS`），手動模式任一顆超音波 < `ASSIST_NEAR_CM` 時輸出最多 `ASSIST_NEAR_CAP_PCT` %。LOG 快照 `vmin=` 最低瞬間電壓、`pw=` PWM 最低比例；開始壓 PWM 時記 `[power]` 事件。`POWER_SAG_GUARD_ENABLED = false` 時不開取樣工作（D28：比對是否影響藍牙），回到每 100 ms 讀一次、不壓 PWM。
 
 為什麼要鎖定：停車後電池不再出力，電壓會回升到 6.6 V 以上；不鎖定的話車子會「跑 → 壓降 → 停 → 回升 → 又跑」反覆循環，持續過度放電。鎖定後序列埠會印出 `[battery] ... 停車鎖定`。
 電壓低於 `BATTERY_ABSENT_V`（5.0 V）視為沒接電池（例如燒錄時只插 USB、電池開關關著），這時不會開車但也不鎖定，打開電池開關就能正常使用。
@@ -285,7 +285,7 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 
 沒帶手把時用手機開車，也可以只拿手機看即時 LOG。操作步驟見 `docs/operation.md`。
 
-- ESP32 開 WiFi 熱點 `PHONE_WIFI_SSID`（`manhengwuli-car`）、密碼 `PHONE_WIFI_PASSWORD`（`170170170`），最多 1 支手機連線。網頁在 `http://192.168.4.1`（80 埠，內建 `WebServer`），即時資料走 WebSocket（`PHONE_WS_PORT` 81 埠，`phone.cpp` 自己實作，只支援單一連線與 125 bytes 以內的短訊息）。
+- ESP32 開 WiFi 熱點 `PHONE_WIFI_SSID`（`manhengwuli-car`）、密碼 `PHONE_WIFI_PASSWORD`（`170170170`），最多 1 支手機連線。網頁在 `http://192.168.4.1`（80 埠，`phone.cpp` 自己用 `MSG_DONTWAIT` 分段送，不會卡 loop；最多 `PHONE_PAGE_SLOTS` 條連線、`PHONE_PAGE_TIMEOUT_MS` 沒送完就關，D28。以前的內建 `WebServer` 手機不收時會卡 loop 最多 10 秒），即時資料走 WebSocket（`PHONE_WS_PORT` 81 埠，`phone.cpp` 自己實作，只支援單一連線與 125 bytes 以內的短訊息）。
 - **和手把互斥**：熱點開機後一直開著，**執行中不關 WiFi**（D24：Joy-Con 連上時關 WiFi 曾讓 `sys_evt` 堆疊爆掉 → PANIC）。手把在線（`gamepadPresent()`）時手機只能看 LOG，天線改成藍牙優先。手機遙控中，或有手機連在熱點上（每 100 ms 查一次）時，`phoneBlocksGamepad()` 為 true → `gamepadSetAccepting(false)` 停止搜尋手把、新連上的手把會被斷開，並把天線改成 WiFi 優先（`esp_coex_preference_set`）；手機離開熱點後恢復。**少了這一步 iPhone 會拿不到 IP、顯示「無法加入」**（2026-12-01 實測，見 decisions.md D18）。例外：這支手機連著期間手把曾經連上過（手機在旁邊看 LOG），手把斷線後仍可重新連。另一個例外（D25）：手把使用中重開機（D21 自動重開機、當機）後 30 秒內（`PHONE_RESUME_PAD_WINDOW_MS`）手機自動連回熱點，也不停止搜尋手把。所有 `ESP.restart()` 前都要先呼叫 `phonePrepareRestart()`，拿掉 `esp_restart()` 裡的 `esp_wifi_stop`（藍牙開著時關 WiFi 會當機）。
 - 手機的搖桿狀態也用 `GamepadState`，主程式的混控、防撞、自動避障、電池保護完全共用。
 - 送資料給手機先排進 `PHONE_TX_BUFFER_BYTES`（8 KB）的佇列，再用 `send(MSG_DONTWAIT)` 送出；佇列滿了就丟掉新的 LOG／狀態，網頁會顯示漏掉多少。手機一連上先補送最近 `PHONE_LOG_HISTORY_BYTES`（3 KB）的 LOG。

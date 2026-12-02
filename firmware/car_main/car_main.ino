@@ -279,6 +279,7 @@ void logSnapshotIfDue(const GamepadState& gp, int leftCm, int centerCm, int righ
   // gh = 各顆被擋掉的假回音次數（突然變近、下一次沒證實；很高 = 超音波歪了照到輪子／地板，或互相干擾）
   // rb = 這段時間送了幾次震動給手把；fw = 這段時間單次寫 Flash 最久幾 ms（D21：找手把資料停住的原因）
   // ut = 快速掉頭的階段（-／SETTLE／BACKUP／SPIN／FINISH，D27）
+  // jb = 手把電量 %（-1 = 沒手把或不知道，D28）
   // vmin = 這段時間電池最低瞬間電壓（每 2 ms 量一次；0 = 沒接電池）；pw = 馬達 PWM 最低被壓到幾 %（D26 供電保護）
   BatteryPowerStats power = batteryTakePowerStats();
   if (power.sagEpisodes != lastSagEpisodes) {
@@ -289,14 +290,14 @@ void logSnapshotIfDue(const GamepadState& gp, int leftCm, int centerCm, int righ
   unsigned long padCount = gamepadTakeUpdateCount();
   unsigned long phoneCount = phoneTakeUpdateCount();
   unsigned long hz = (gamepadPresent() ? padCount : phoneCount) * 1000 / max(elapsed, 1UL);
-  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu ph=%s ne=%lu/%lu/%lu gh=%lu/%lu/%lu esc=%lu rb=%lu fw=%lu vmin=%.2f pw=%d ut=%s",
+  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu ph=%s ne=%lu/%lu/%lu gh=%lu/%lu/%lu esc=%lu rb=%lu fw=%lu vmin=%.2f pw=%d ut=%s jb=%d",
               gp.connected,
               inputName(), mode == DriveMode::AUTO ? "AUTO" : "MAN", autopilotStateName(), gp.throttle, gp.steer,
               gp.boost, leftPct, rightPct, leftCm, centerCm, rightCm, batteryVolts(), hz, maxLoopUs / 1000,
               phoneStatusName(), sonarTakeDropouts(SONAR_LEFT), sonarTakeDropouts(SONAR_CENTER),
               sonarTakeDropouts(SONAR_RIGHT), sonarTakeGhosts(SONAR_LEFT), sonarTakeGhosts(SONAR_CENTER),
               sonarTakeGhosts(SONAR_RIGHT), autopilotEscapeCount(), gamepadTakeRumbleCount(), logTakeMaxFlashWriteMs(),
-              power.minVolts, power.minScalePct, uturnPhaseName());
+              power.minVolts, power.minScalePct, uturnPhaseName(), gamepadBatteryPct());
   maxLoopUs = 0;
 }
 

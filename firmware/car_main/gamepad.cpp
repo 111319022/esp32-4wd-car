@@ -384,6 +384,13 @@ bool gamepadNeedsRestart() {
   return restartNeeded;
 }
 
+int gamepadBatteryPct() {
+  if (!isUsable(active)) return -1;
+  uint8_t b = active->battery();  // Bluepad32：0 = 不知道、1 = 沒電、255 = 滿
+  if (b == 0) return -1;
+  return (b * 100 + 127) / 255;
+}
+
 unsigned long gamepadTakeRumbleCount() {
   unsigned long n = rumbleSentCount;
   rumbleSentCount = 0;

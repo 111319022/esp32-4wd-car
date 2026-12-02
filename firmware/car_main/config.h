@@ -196,6 +196,10 @@ constexpr float BATTERY_ABSENT_V = 5.0f;       // 低於此值視為沒接電池
 // 電池電壓每 POWER_SAMPLE_MS 量一次（獨立的工作，不受 loop 被超音波卡住影響）；
 // 瞬間電壓低於 POWER_SAG_V 就把馬達 PWM 往下壓（每次量到再壓 POWER_SAG_STEP，最低 POWER_SAG_MIN_SCALE），
 // 回到 POWER_SAG_RELEASE_V 以上再以每秒 POWER_SAG_RECOVER_PER_S 慢慢放開。只插 USB（沒接電池）時不作用
+// D28：取樣工作的總開關。2026-12-02 D26 第一次實車（#88）Joy-Con 連線變差（hz 平均 30，之前約 57），
+// 還不確定是不是每 2 ms 讀 ADC 造成的 → 實車開一趟 true、一趟 false 比較 LOG 的 hz。
+// false = 回到 D26 以前：loop 每 100 ms 讀一次電壓，不壓 PWM（軟啟動、頂住限制照樣作用）
+constexpr bool POWER_SAG_GUARD_ENABLED = true;
 constexpr unsigned long POWER_SAMPLE_MS = 2;
 constexpr float POWER_SAG_V = 6.8f;          // 初始值：看 LOG 快照的 vmin（每秒最低電壓）再調
 constexpr float POWER_SAG_RELEASE_V = 7.0f;
@@ -245,5 +249,9 @@ constexpr unsigned long PHONE_STATUS_MS = 200;  // 送車子狀態（距離、�
 // 手把使用中重開機（D21 自動重開機、當機）後，這段時間內手機連上熱點也不停止搜尋手把（D25）：
 // iPhone 會自動重新加入熱點，以前因此把 Joy-Con 一直擋在外面
 constexpr unsigned long PHONE_RESUME_PAD_WINDOW_MS = 30000;
+// 網頁（80 埠）連線（D28）：最多同時處理幾條（Safari 常一次開好幾條）、超過多久沒送完就關掉
+constexpr int PHONE_PAGE_SLOTS = 3;
+constexpr unsigned long PHONE_PAGE_TIMEOUT_MS = 5000;
+constexpr unsigned long PHONE_PAGE_CLOSE_WAIT_MS = 2000;  // 送完後等手機關連線最多這麼久（太早關，網頁可能沒送完）
 constexpr size_t PHONE_LOG_HISTORY_BYTES = 3072;  // 手機一連上就先補送最近這麼多 LOG
 constexpr size_t PHONE_TX_BUFFER_BYTES = 8192;    // 送給手機的資料先排在這裡；滿了就丟掉新的 LOG（不會卡住 loop）

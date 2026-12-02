@@ -7,7 +7,6 @@
 
 #if FEATURE_PHONE
 
-#include <WebServer.h>
 #include <WiFi.h>
 #include <errno.h>
 #include <esp_attr.h>
@@ -19,7 +18,7 @@
 #include "motors.h"
 #include "phone_page.h"
 
-// 網頁（80 埠）用內建的 WebServer；即時資料用自己寫的極簡 WebSocket 伺服器（PHONE_WS_PORT），
+// 網頁（80 埠）用自己寫的不等待 HTTP 傳送（D28：內建 WebServer 送網頁時手機沒在收，會卡住 loop 最多 10 秒）；即時資料用自己寫的極簡 WebSocket 伺服器（PHONE_WS_PORT），
 // 不用另外安裝函式庫。WebSocket 只支援一個連線、單一訊框、每則訊息不超過 125 bytes（我們的訊息都很短）。
 //
 // 手機 → 車（文字訊息）：
@@ -50,7 +49,7 @@ constexpr uint32_t PAD_KEEP_MAGIC = 0x4A43504Bu;  // "JCPK"
 __NOINIT_ATTR uint32_t padKeepMagic;
 bool resumePad = false;  // 這次開機是手把使用中重開機：開機後 PHONE_RESUME_PAD_WINDOW_MS 內手機連上也不擋手把
 
-WebServer http(80);
+WiFiServer pageServer(80);
 WiFiServer wsServer(PHONE_WS_PORT);
 WiFiClient client;
 Conn conn = Conn::NONE;
@@ -436,16 +435,163 @@ void acceptClient() {
   txLen = 0;
 }
 
-// ===== 網頁 =====
-void handlePage() {
-  logEvent("phone", "收到網頁請求（%s），送出網頁", http.client().remoteIP().toString().c_str());
-  // 重新載入網頁時，舊網頁的遙控就斷了；送網頁會讓 loop 卡一下，所以先停車
-  if (controlling) {
-    releaseControl("重新載入網頁");
-    motorsStop();
+// ===== 網頁（D28）=====
+// 內建 WebServer 用 WiFiClient::write 送網頁：手機沒在收（Safari 預先開的連線、WiFi 忙）時，
+// 會重試 10 次、每次等 1 秒 → loop 卡住最多 10 秒（2026-12-02 LOG lp=10099），手把開車時等於盲開。
+// 改成和 WebSocket 一樣：收送一律 MSG_DONTWAIT，每圈送一點，送完就關；超過 PHONE_PAGE_TIMEOUT_MS 直接關掉
+struct PageConn {
+  bool used = false;
+  bool sending = false;
+  bool closing = false;  // 送完了：已關掉送出方向（shutdown），等手機關連線
+  WiFiClient c;
+  char req[512];         // 只需要第一行；後面的標頭照樣讀掉（不讀完就關，lwip 會送 RST，手機收不到網頁）
+  size_t reqLen = 0;
+  bool headerDone = false;
+  char head[200];
+  size_t headLen = 0;
+  const char* body = nullptr;
+  size_t bodyLen = 0;
+  size_t sent = 0;  // 已送出的 bytes（標頭 + 內容一起算）
+  unsigned long sinceMs = 0;
+  unsigned long closingSinceMs = 0;
+};
+PageConn pages[PHONE_PAGE_SLOTS];
+
+void closePage(PageConn& pc) {
+  pc.c.stop();
+  pc.used = false;
+  pc.sending = false;
+  pc.closing = false;
+}
+
+void acceptPage() {
+  WiFiClient incoming = pageServer.available();
+  if (!incoming) return;
+  // 找空位；沒有就關掉最舊的（Safari 常一次開好幾條連線，只用其中一條）
+  PageConn* slot = nullptr;
+  for (PageConn& pc : pages) {
+    if (!pc.used) {
+      slot = &pc;
+      break;
+    }
   }
-  http.sendHeader("Cache-Control", "no-store");
-  http.send_P(200, "text/html; charset=utf-8", PHONE_PAGE_HTML);
+  if (!slot) {
+    slot = &pages[0];
+    for (PageConn& pc : pages) {
+      if (pc.sinceMs < slot->sinceMs) slot = &pc;
+    }
+    closePage(*slot);
+  }
+  slot->c = incoming;
+  slot->c.setNoDelay(true);
+  slot->used = true;
+  slot->sending = false;
+  slot->closing = false;
+  slot->headerDone = false;
+  slot->reqLen = 0;
+  slot->sent = 0;
+  slot->sinceMs = millis();
+}
+
+// 把手機送來的資料全部讀掉：前 sizeof(req)-1 bytes 留著解析，其餘丟掉。回傳 false = 連線已關或壞了
+bool drainPage(PageConn& pc, int fd) {
+  for (int i = 0; i < 4; i++) {  // 每圈最多讀 4 次，不會卡住
+    char scratch[256];
+    char* dst = scratch;
+    size_t cap = sizeof(scratch);
+    if (pc.reqLen < sizeof(pc.req) - 1) {
+      dst = pc.req + pc.reqLen;
+      cap = sizeof(pc.req) - 1 - pc.reqLen;
+    }
+    int n = lwip_recv(fd, dst, cap, MSG_DONTWAIT);
+    if (n > 0) {
+      if (dst != scratch) pc.reqLen += n;
+      continue;
+    }
+    if (n == 0) return false;                                     // 手機關了連線
+    return errno == EAGAIN || errno == EWOULDBLOCK;               // 暫時沒資料 = 正常
+  }
+  return true;
+}
+
+// 收齊請求標頭後決定回什麼：「/」回網頁，其他回 404
+void startResponse(PageConn& pc) {
+  pc.req[pc.reqLen] = '\0';
+  char path[64] = "/";
+  sscanf(pc.req, "%*s %63s", path);
+  char* q = strchr(path, '?');
+  if (q) *q = '\0';
+  if (strcmp(path, "/") == 0) {
+    logEvent("phone", "收到網頁請求（%s），送出網頁", pc.c.remoteIP().toString().c_str());
+    // 重新載入網頁時，舊網頁的遙控就斷了，先停車
+    if (controlling) {
+      releaseControl("重新載入網頁");
+      motorsStop();
+    }
+    pc.body = PHONE_PAGE_HTML;
+    pc.bodyLen = strlen(PHONE_PAGE_HTML);
+    pc.headLen = snprintf(pc.head, sizeof(pc.head),
+                          "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %u\r\n"
+                          "Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+                          static_cast<unsigned>(pc.bodyLen));
+  } else {
+    logEvent("phone", "收到不存在的網址 %s，回 404", path);
+    static const char NOT_FOUND[] = "not found";
+    pc.body = NOT_FOUND;
+    pc.bodyLen = sizeof(NOT_FOUND) - 1;
+    pc.headLen = snprintf(pc.head, sizeof(pc.head),
+                          "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: %u\r\n"
+                          "Connection: close\r\n\r\n",
+                          static_cast<unsigned>(pc.bodyLen));
+  }
+  pc.sending = true;
+  pc.sent = 0;
+}
+
+void servePages() {
+  acceptPage();
+  unsigned long now = millis();
+  for (PageConn& pc : pages) {
+    if (!pc.used) continue;
+    int fd = pc.c.fd();
+    bool alive = drainPage(pc, fd);
+    if (pc.closing) {
+      // 送完後等手機先關（手機關了 recv 會回 0），最多 PHONE_PAGE_CLOSE_WAIT_MS；這樣網頁一定完整送到
+      if (!alive || now - pc.closingSinceMs > PHONE_PAGE_CLOSE_WAIT_MS) closePage(pc);
+      continue;
+    }
+    if (!alive || now - pc.sinceMs > PHONE_PAGE_TIMEOUT_MS) {
+      closePage(pc);  // 手機關了、一直沒送完請求、或一直不收：放棄，下次重新載入就好
+      continue;
+    }
+    if (!pc.sending) {
+      pc.req[pc.reqLen] = '\0';
+      // 收到空行（標頭結束），或緩衝滿了（只需要第一行）就回應
+      if (strstr(pc.req, "\r\n\r\n") || pc.reqLen >= sizeof(pc.req) - 1) startResponse(pc);
+    }
+    if (pc.sending) {
+      size_t total = pc.headLen + pc.bodyLen;
+      while (pc.sent < total) {
+        const char* src = pc.sent < pc.headLen ? pc.head + pc.sent : pc.body + (pc.sent - pc.headLen);
+        size_t len = pc.sent < pc.headLen ? pc.headLen - pc.sent : total - pc.sent;
+        int n = lwip_send(fd, src, len, MSG_DONTWAIT);
+        if (n > 0) {
+          pc.sent += n;
+        } else {
+          if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) pc.sent = total + 1;  // 連線壞了
+          break;  // 送不進去：下一圈再送
+        }
+      }
+      if (pc.sent > total) {
+        closePage(pc);
+      } else if (pc.sent == total) {
+        lwip_shutdown(fd, SHUT_WR);  // 只關送出方向：lwip 會把緩衝裡剩下的送完再送 FIN
+        pc.sending = false;
+        pc.closing = true;
+        pc.closingSinceMs = now;
+      }
+    }
+  }
 }
 
 void wifiStart() {
@@ -453,7 +599,8 @@ void wifiStart() {
   WiFi.mode(WIFI_AP);
   // 最後一個參數：最多只讓一支手機連上熱點
   bool ok = WiFi.softAP(ssid, PHONE_WIFI_PASSWORD, PHONE_WIFI_CHANNEL, 0, 1);
-  http.begin();
+  pageServer.begin();
+  pageServer.setNoDelay(true);
   wsServer.begin();
   wsServer.setNoDelay(true);
   wifiOn = true;
@@ -499,11 +646,6 @@ void onLogLine(const char* line) {
 void phoneBegin() {
   snprintf(ssid, sizeof(ssid), "%s", PHONE_WIFI_SSID);
   logSetListener(&onLogLine);
-  http.on("/", HTTP_GET, handlePage);
-  http.onNotFound([]() {
-    logEvent("phone", "收到不存在的網址 %s，回 404", http.uri().c_str());
-    http.send(404, "text/plain", "not found");
-  });
   resumePad = padKeepMagic == PAD_KEEP_MAGIC && esp_reset_reason() != ESP_RST_POWERON;
   padKeepMagic = 0;
   if (resumePad) logEvent("phone", "上次是手把使用中重開機：%lu 秒內手機連上熱點也照樣接受手把重連", PHONE_RESUME_PAD_WINDOW_MS / 1000);
@@ -534,7 +676,7 @@ void phoneSetGamepadPresent(bool present) {
 
 void phoneUpdate() {
   if (wifiOn) {
-    http.handleClient();
+    servePages();
     acceptClient();
     pollRx();
     if (conn == Conn::HANDSHAKE) handleHandshake();

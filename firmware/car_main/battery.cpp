@@ -73,7 +73,7 @@ void batteryBegin() {
   smoothedVolts = latestVolts;
   notCriticalSinceMs = millis();
   // 跑在 loop 那個核心（1；藍牙在 0），優先權比 loop 高：每 2 ms 一定會量到
-  xTaskCreatePinnedToCore(powerTask, "power", 3072, nullptr, 5, nullptr, 1);
+  if (POWER_SAG_GUARD_ENABLED) xTaskCreatePinnedToCore(powerTask, "power", 3072, nullptr, 5, nullptr, 1);
 #endif
 }
 
@@ -83,6 +83,7 @@ void batteryUpdate() {
   if (now - lastSampleMs < 100) return;
   lastSampleMs = now;
   // 馬達起步時電壓會瞬間下降，用平滑值判斷，避免誤判成沒電
+  if (!POWER_SAG_GUARD_ENABLED) latestVolts = readVolts();  // 沒有取樣工作（D28 開關）：自己讀
   smoothedVolts = smoothedVolts * 0.9f + latestVolts * 0.1f;
 
   // 低於 BATTERY_ABSENT_V 視為沒接電池（例如只插 USB、電池開關關著），不鎖定；
