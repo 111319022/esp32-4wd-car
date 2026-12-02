@@ -49,7 +49,7 @@ unsigned long updateCount = 0;
 // 連上（歸零完成）後要等搖桿回到中間才能開，避免連線瞬間搖桿剛好被推著就暴衝
 bool waitNeutral = false;
 bool prevReady = false;
-bool accepting = true;  // false = 手機遙控中，不接受手把（D18）
+bool accepting = true;  // false = WiFi 模式，不接受手把（D30）
 
 bool isUsable(ControllerPtr ctl) {
   return ctl && ctl->isConnected() && ctl->isGamepad();
@@ -114,7 +114,7 @@ void onConnected(ControllerPtr ctl) {
   String name = ctl->getModelName();
 
   if (!accepting) {
-    logEvent("gamepad", "拒絕 %s（model=%d）：手機使用中；要用手把請先讓手機離開 WiFi 熱點", name.c_str(), model);
+    logEvent("gamepad", "拒絕 %s（model=%d）：現在是 WiFi 模式；要用手把請長按模式按鈕切回藍牙", name.c_str(), model);
     ctl->disconnect();
     return;
   }
@@ -367,7 +367,7 @@ bool gamepadPresent() {
 void gamepadSetAccepting(bool accept) {
   if (accept == accepting) return;
   accepting = accept;
-  logEvent("gamepad", accept ? "重新開始搜尋手把" : "暫停搜尋手把（手機使用中）");
+  logEvent("gamepad", accept ? "開始搜尋手把" : "不搜尋手把（WiFi 模式）");
   if (!active) BP32.enableNewBluetoothConnections(accept);  // 有手把時本來就停止搜尋，斷線時再依 accepting 決定
 }
 

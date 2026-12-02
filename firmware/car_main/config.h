@@ -42,6 +42,14 @@ constexpr int PIN_HEADLIGHT = 19;   // 白色 LED ×2，經 S8050 從 5 V 供電
 constexpr int PIN_BRAKELIGHT = 21;  // 紅色 LED ×2，各串 220Ω 直接驅動
 constexpr int PIN_BUZZER = 22;      // 5 V 有源蜂鳴器，經 S8050 驅動
 
+// ===== 無線模式按鈕（D30）=====
+// 藍牙（手把）和 WiFi（手機）一次只開一種；長按車上的按鈕切換（會重開機）。見 radio.h
+// 按鈕裝好之前維持 false：一律藍牙模式，WiFi 完全不開
+constexpr bool RADIO_BUTTON_INSTALLED = false;
+constexpr int PIN_RADIO_BUTTON = 23;  // 按鈕一腳接 GPIO 23、一腳接 GND（用內建上拉，不用電阻）
+constexpr int PIN_STATUS_LED = 2;     // 板載藍色 LED：亮 = WiFi 模式、滅 = 藍牙模式、按住按鈕時快閃
+constexpr unsigned long RADIO_BUTTON_HOLD_MS = 1000;  // 要按住這麼久才切換（避免撞到東西誤觸）
+
 // ===== 馬達 =====
 constexpr int PWM_FREQ_HZ = 1000;
 constexpr int PWM_RESOLUTION_BITS = 8;
@@ -117,7 +125,8 @@ constexpr bool GAMEPAD_RUMBLE_ENABLED = false;
 // （序列埠送「uturn 650」可以不重新燒錄就改，試準了再寫回這裡）。之後加 MPU6050 再改成量角度
 constexpr int UTURN_SPIN_PCT = 70;               // 原地轉的速度（左右輪一前一後）
 // 2026-12-02 實測：650 ms（7.7 V 時實轉約 620 ms）只轉了約 50 度。扣掉軟啟動 0.23 秒加速，推算 180 度約 2000 ms
-constexpr unsigned long UTURN_SPIN_MS = 2000;    // 轉 180 度要多久（推算值，待實測再微調）
+// 2026-12-02 實測：2000 ms 轉了約 360 度 → 扣掉軟啟動約 0.12 秒的損失，180 度約 1050 ms
+constexpr unsigned long UTURN_SPIN_MS = 1050;    // 轉 180 度要多久（依 2000 ms ≈ 360 度推算，再實測微調）
 constexpr unsigned long UTURN_SPIN_MIN_MS = 150; // 序列埠調整的範圍
 constexpr unsigned long UTURN_SPIN_MAX_MS = 3000;
 constexpr float UTURN_REF_V = 7.4f;              // UTURN_SPIN_MS 是在這個電池電壓下量的；電壓越低轉越久
@@ -143,6 +152,8 @@ constexpr int SONAR_MAX_CM = 300;                   // 沒收到回波時回報�
 // 就沿用那個距離。調太長 → 轉開之後要多等一下才會恢復直行
 constexpr unsigned long SONAR_DROPOUT_HOLD_MS = 400;
 constexpr int SONAR_HOLD_MAX_CM = 150;
+// 三顆超音波都這麼久沒收到任何回音 → 記 LOG 提醒（超音波沒電／GND 沒接，D29）。室內幾乎不可能三顆都量不到
+constexpr unsigned long SONAR_SILENT_WARN_MS = 3000;
 // 假回音確認（只用在左前、右前）：讀值比目前距離突然近超過 SONAR_JUMP_CM，要 SONAR_CONFIRM_WINDOW_MS 內同一顆
 // 再量到（差 SONAR_CONFIRM_TOL_CM 以內）才採用，中間漏回音沒關係。
 // 2026-12-01 第二次 LOG：沒固定好的超音波常單獨讀到 9～13 cm（照到輪子、地板或別顆的殘響）→ 路中誤停、自動一直後退。
@@ -249,9 +260,6 @@ constexpr unsigned long PHONE_CLIENT_TIMEOUT_MS = 5000;
 constexpr unsigned long PHONE_STATUS_MS = 200;  // 送車子狀態（距離、速度、電池）給手機的間隔
 // （D24 起拿掉 PHONE_KEEP_WIFI_WITH_GAMEPAD：手把在線時 WiFi 一律保持開著、手機只能看 LOG，
 //   因為執行中關 WiFi 曾讓系統當機。手把延遲變差的話看 LOG 的 hz）
-// 手把使用中重開機（D21 自動重開機、當機）後，這段時間內手機連上熱點也不停止搜尋手把（D25）：
-// iPhone 會自動重新加入熱點，以前因此把 Joy-Con 一直擋在外面
-constexpr unsigned long PHONE_RESUME_PAD_WINDOW_MS = 30000;
 // 網頁（80 埠）連線（D28）：最多同時處理幾條（Safari 常一次開好幾條）、超過多久沒送完就關掉
 constexpr int PHONE_PAGE_SLOTS = 3;
 constexpr unsigned long PHONE_PAGE_TIMEOUT_MS = 5000;

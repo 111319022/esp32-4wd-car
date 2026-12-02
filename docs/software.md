@@ -16,13 +16,14 @@
 | `battery.*` | 電池電壓監測 | `batteryBegin`、`batteryUpdate`、`batteryVolts`、`batteryLow`、`batteryCritical` |
 | `extras.*` | 選配車燈、喇叭 | `extrasBegin`、`extrasUpdate`、`extrasOff` |
 | `logger.*` | 事件與狀態快照 LOG：存在 Flash（LittleFS），序列埠指令 `log dump`／`log clear`／`log info`；每記一行就通知手機網頁 | `logBegin`、`logEvent`、`logSnapshot`、`logUpdate`、`logDumping`、`logSetListener`、`logSetCommandHandler`（其他序列埠指令交給主程式，例如 `uturn`） |
-| `phone.*`、`phone_page.h` | 手機遙控（D18）：WiFi 熱點、內建網頁、極簡 WebSocket、手機失聯停車、轉送即時 LOG、手機連上熱點時天線改 WiFi 優先 | `phoneBegin`、`phoneUpdate`、`phoneState`、`phoneSetGamepadPresent`、`phoneControlling`、`phoneHasStation`、`phoneRumble`、`phoneStatusDue`、`phoneSendStatus`、`phoneStatusName`、`phoneTakeUpdateCount` |
+| `phone.*`、`phone_page.h` | 手機遙控（D18，只在 WiFi 模式）：WiFi 熱點、內建網頁、極簡 WebSocket、手機失聯停車、轉送即時 LOG | `phoneBegin`、`phoneUpdate`、`phoneState`、`phoneControlling`、`phonePrepareRestart`、`phoneRumble`、`phoneStatusDue`、`phoneSendStatus`、`phoneStatusName`、`phoneTakeUpdateCount` |
+| `radio.*` | 藍牙／WiFi 二選一（D30）：開機讀 NVS 決定模式、長按按鈕（GPIO 23）切換並重開機、板載 LED 顯示模式 | `radioBegin`、`radioUpdate`、`radioMode`、`radioModeName`、`radioSwitchTo` |
 
 ## 主迴圈
 
 每圈 loop 依序：
 
-1. `gamepadUpdate()`：讀手把；接著 `phoneSetGamepadPresent()`／`phoneUpdate()`：處理手機網頁與 WebSocket（手把在線時手機只能看 LOG，WiFi 不關，D24）；手機遙控中呼叫 `gamepadSetAccepting(false)` 不接受手把。手把在線用手把的搖桿值，否則用手機的（D18）
+1. `gamepadUpdate()`：讀手把；`radioUpdate()`：長按模式按鈕就切換藍牙／WiFi 並重開機（D30）；`phoneUpdate()`：WiFi 模式才處理手機網頁與 WebSocket。藍牙模式用手把的搖桿值、WiFi 模式用手機的（D30）
 2. `sonarUpdate()`：距離上次量測滿 30 ms 才量下一顆（左 → 中 → 右），每顆約每 90 ms 更新一次
 3. `batteryUpdate()`：每 100 ms 取樣、平滑
 4. 依模式算出左右輪速度（%）
@@ -286,7 +287,13 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 沒帶手把時用手機開車，也可以只拿手機看即時 LOG。操作步驟見 `docs/operation.md`。
 
 - ESP32 開 WiFi 熱點 `PHONE_WIFI_SSID`（`manhengwuli-car`）、密碼 `PHONE_WIFI_PASSWORD`（`170170170`），最多 1 支手機連線。網頁在 `http://192.168.4.1`（80 埠，`phone.cpp` 自己用 `MSG_DONTWAIT` 分段送，不會卡 loop；最多 `PHONE_PAGE_SLOTS` 條連線、`PHONE_PAGE_TIMEOUT_MS` 沒送完就關，D28。以前的內建 `WebServer` 手機不收時會卡 loop 最多 10 秒），即時資料走 WebSocket（`PHONE_WS_PORT` 81 埠，`phone.cpp` 自己實作，只支援單一連線與 125 bytes 以內的短訊息）。
-- **和手把互斥**：熱點開機後一直開著，**執行中不關 WiFi**（D24：Joy-Con 連上時關 WiFi 曾讓 `sys_evt` 堆疊爆掉 → PANIC）。手把在線（`gamepadPresent()`）時手機只能看 LOG，天線改成藍牙優先。手機遙控中，或有手機連在熱點上（每 100 ms 查一次）時，`phoneBlocksGamepad()` 為 true → `gamepadSetAccepting(false)` 停止搜尋手把、新連上的手把會被斷開，並把天線改成 WiFi 優先（`esp_coex_preference_set`）；手機離開熱點後恢復。**少了這一步 iPhone 會拿不到 IP、顯示「無法加入」**（2026-12-01 實測，見 decisions.md D18）。例外：這支手機連著期間手把曾經連上過（手機在旁邊看 LOG），手把斷線後仍可重新連。另一個例外（D25）：手把使用中重開機（D21 自動重開機、當機）後 30 秒內（`PHONE_RESUME_PAD_WINDOW_MS`）手機自動連回熱點，也不停止搜尋手把。所有 `ESP.restart()` 前都要先呼叫 `phonePrepareRestart()`，拿掉 `esp_restart()` 裡的 `esp_wifi_stop`（藍牙開著時關 WiFi 會當機）。
+- **藍牙／WiFi 二選一（D30，`radio.*`）**：開機時 `radioBegin()` 從 NVS 讀出模式。
+  - 藍牙模式（預設）：不呼叫 `phoneBegin()`，WiFi 完全不開，`phoneUpdate()` 什麼都不做。
+  - WiFi 模式：開熱點、天線固定 WiFi 優先，`gamepadSetAccepting(false)` 不搜尋、不接受手把。
+  - 長按 `PIN_RADIO_BUTTON`（GPIO 23，接 GND）`RADIO_BUTTON_HOLD_MS` 1 秒 → `radioSwitchTo()`：停車、存 NVS、`logFlushAll()`、`phonePrepareRestart()`、重開機。序列埠 `radio bt`／`radio wifi` 也可以切換。
+  - `RADIO_BUTTON_INSTALLED = false`（按鈕還沒裝）：一律藍牙模式，不讀按鈕、不接受切換指令。
+  - 為什麼要重開機：執行中關 WiFi 會讓系統當機（D24），所以 WiFi 開了就不關；所有 `ESP.restart()` 前都要先呼叫 `phonePrepareRestart()`，拿掉 `esp_restart()` 裡的 `esp_wifi_stop`。
+  - D18／D24／D29 的手機、手把互斥邏輯（只看 LOG、暫停搜尋手把、天線優先權切換）都拿掉了。
 - 手機的搖桿狀態也用 `GamepadState`，主程式的混控、防撞、自動避障、電池保護完全共用。
 - 送資料給手機先排進 `PHONE_TX_BUFFER_BYTES`（8 KB）的佇列，再用 `send(MSG_DONTWAIT)` 送出；佇列滿了就丟掉新的 LOG／狀態，網頁會顯示漏掉多少。手機一連上先補送最近 `PHONE_LOG_HISTORY_BYTES`（3 KB）的 LOG。
 - 改網頁直接改 `phone_page.h`（HTML／CSS／JS 都在裡面）。

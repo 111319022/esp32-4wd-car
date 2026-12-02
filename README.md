@@ -56,7 +56,8 @@ HC-SR04 ×3 ──測距──▶ ESP32-WROOM-32 ──控制訊號──▶ L29
 | [`firmware/car_main/config.h`](firmware/car_main/config.h) | 腳位、功能開關、所有可調參數 |
 | [`firmware/car_main/gamepad.cpp`](firmware/car_main/gamepad.cpp) | 一次只用一支手把、連上後停止搜尋、搖桿歸零、補送 Joy-Con 震動指令 |
 | [`firmware/car_main/logger.cpp`](firmware/car_main/logger.cpp) | 事件與狀態 LOG 存在 Flash，序列埠指令下載 |
-| [`firmware/car_main/phone.cpp`](firmware/car_main/phone.cpp) | 手機遙控：WiFi 熱點、極簡 WebSocket、手機失聯停車、即時 LOG；網頁在 `phone_page.h` |
+| [`firmware/car_main/phone.cpp`](firmware/car_main/phone.cpp) | 手機遙控（WiFi 模式）：WiFi 熱點、極簡 WebSocket、手機失聯停車、即時 LOG；網頁在 `phone_page.h` |
+| [`firmware/car_main/radio.cpp`](firmware/car_main/radio.cpp) | 藍牙／WiFi 二選一：長按車上的按鈕切換（按鈕裝好前固定藍牙） |
 | [`firmware/car_main/autopilot.cpp`](firmware/car_main/autopilot.cpp) | 自動避障狀態機（直行／後退／轉向）；電腦模擬調參見 [`tools/autopilot_sim`](tools/autopilot_sim/sim.cpp) |
 | [`firmware/car_main/motors.cpp`](firmware/car_main/motors.cpp) | L298N 坦克式驅動、PWM |
 | [`firmware/car_main/sonar.cpp`](firmware/car_main/sonar.cpp) | 三顆 HC-SR04 輪流測距 |

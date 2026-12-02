@@ -5,7 +5,7 @@
 // 安裝方式見 docs/setup.md；腳位與參數都在 config.h
 //
 // 每圈 loop 依序做：讀手把／手機 → 量一顆超音波 → 讀電池 → 依模式算左右輪速度 → 輸出到 L298N → 記 LOG
-// 遙控來源：手把（Bluepad32）或手機（WiFi 熱點網頁，phone.*），兩者互斥（見 docs/decisions.md D18）
+// 遙控來源：手把（Bluepad32，藍牙模式）或手機（WiFi 熱點網頁，phone.*，WiFi 模式），開機時二選一（D30，radio.*）
 
 #include "autopilot.h"
 #include "battery.h"
@@ -15,6 +15,7 @@
 #include "logger.h"
 #include "motors.h"
 #include "phone.h"
+#include "radio.h"
 #include "sonar.h"
 #include "uturn.h"
 
@@ -47,7 +48,11 @@ void updateSpeedEstimate(int leftPct, int rightPct, bool brake) {
   estSpeedPct += (target - estSpeedPct) * min(1.0f, dt / tau);
 }
 AutoState prevAutoState = AutoState::CRUISE;
-bool batteryNoticeLogged = false;
+enum class BatteryNotice { NONE, ABSENT, CRITICAL, LOW_V, OK };
+BatteryNotice lastBatteryNotice = BatteryNotice::NONE;
+unsigned long lastBatteryNoticeMs = 0;
+bool batteryStopLogged = false;  // 電池保護正在擋住駕駛的指令（只在開始擋的時候記一筆）
+bool sonarSilentLogged = false;
 unsigned long lastSagEpisodes = 0;
 
 // 軟啟動（D26）：馬達輸出每秒最多增加 MOTOR_RAMP_UP_PCT_PER_S %，減速、停車立刻生效；
@@ -106,20 +111,34 @@ void setup() {
   sonarBegin();
   batteryBegin();
   extrasBegin();
+  radioBegin();  // 決定這次開機用藍牙（手把）還是 WiFi（手機），D30
   gamepadBegin();
-  phoneBegin();  // 開 WiFi 熱點（FEATURE_PHONE）
-  logSetCommandHandler(&handleCommand);  // 序列埠「uturn <ms>」：校正掉頭時間（D27）
+  if (radioMode() == RadioMode::WIFI) {
+    gamepadSetAccepting(false);  // WiFi 模式：不搜尋、不接受手把
+    phoneBegin();                // 開 WiFi 熱點
+  }
+  logSetCommandHandler(&handleCommand);  // 序列埠「uturn <ms>」「radio bt|wifi」
 
-  Serial.println("等待手把連線（一次只用一支）：Joy-Con 按住側邊同步鍵，或一支 Switch Pro／Xbox／PS 手把進入配對...");
-#if FEATURE_PHONE
-  Serial.println("或用手機：連 WiFi「" PHONE_WIFI_SSID "」（密碼 " PHONE_WIFI_PASSWORD "），瀏覽器開 http://192.168.4.1");
-#endif
+  if (radioMode() == RadioMode::WIFI) {
+    Serial.println("WiFi 模式：手機連 WiFi「" PHONE_WIFI_SSID "」（密碼 " PHONE_WIFI_PASSWORD "），瀏覽器開 http://192.168.4.1");
+  } else {
+    Serial.println("藍牙模式：等待手把連線（一次只用一支）：Joy-Con 按住側邊同步鍵，或一支 Switch Pro／Xbox／PS 手把進入配對...");
+  }
 }
 
 // 序列埠指令（logger 收到不是「log」開頭的行就交給這裡）
 //   uturn        顯示目前的 180 度轉動時間
 //   uturn <ms>   改轉動時間（重開機回到 config.h 的 UTURN_SPIN_MS；試準了要寫回 config.h）
+//   radio bt／radio wifi   切換無線模式並重開機（D30；按鈕還沒裝時不切換）
 void handleCommand(const char* line) {
+  if (strcmp(line, "radio bt") == 0) {
+    radioSwitchTo(RadioMode::BLUETOOTH, "序列埠指令");
+    return;
+  }
+  if (strcmp(line, "radio wifi") == 0) {
+    radioSwitchTo(RadioMode::WIFI, "序列埠指令");
+    return;
+  }
   if (strncmp(line, "uturn", 5) == 0) {
     long ms = 0;
     if (sscanf(line + 5, "%ld", &ms) == 1 && ms > 0) {
@@ -131,7 +150,7 @@ void handleCommand(const char* line) {
     }
     return;
   }
-  Serial.println("指令：log dump／log info／log clear／log reboot、uturn（顯示）／uturn <ms>（改掉頭轉動時間）");
+  Serial.println("指令：log dump／log info／log clear／log reboot、uturn（顯示）／uturn <ms>（改掉頭轉動時間）、radio bt／radio wifi");
 }
 
 // 按下掉頭鍵（D27）：只在手動模式；掉頭中再按一次就取消
@@ -157,9 +176,9 @@ void onUTurnPressed(const GamepadState& gp, int leftCm, int centerCm, int rightC
   uturnStart(gp.steer * 100 / 512, leftCm, centerCm, rightCm, speed, brake, batteryVolts());
 }
 
-// 目前的遙控來源：手把在線就用手把，否則用手機（兩者互斥，D18）
+// 目前的遙控來源：藍牙模式用手把、WiFi 模式用手機（D30）
 const GamepadState& currentInput() {
-  return gamepadPresent() ? gamepadState() : phoneState();
+  return radioMode() == RadioMode::WIFI ? phoneState() : gamepadState();
 }
 
 // 遙控來源簡稱（給 LOG 用）："JL"、"JR"、"STD"、"PH"（手機），都沒有是 "-"
@@ -250,20 +269,49 @@ bool manualDrive(const GamepadState& gp, int leftCm, int centerCm, int rightCm, 
   return brake;
 }
 
-// 電池狀態只在開機後第一次發生時記一筆（電壓在門檻附近會一直跳，每次都記會塞滿 LOG）
+// 電池狀態改變時記一筆（D29：以前只記開機那一次，開到一半讀不到電池、被強制停車都看不出來）。
+// 低電量／正常在門檻附近會一直跳，所以這兩種之間的切換最多 30 秒記一次；讀得到 ↔ 讀不到一定記
 void logBatteryNotice() {
-  if (batteryNoticeLogged || !FEATURE_BATTERY_MONITOR) return;
+  if (!FEATURE_BATTERY_MONITOR) return;
+  unsigned long now = millis();
+  if (now < 1000) return;  // 平滑值剛開始還不準
   float v = batteryVolts();
-  if (v < BATTERY_ABSENT_V) {
-    logEvent("battery", "電壓 %.2f V：沒接電池（只插 USB），低電量警告會一直震，屬正常", v);
-  } else if (batteryCritical()) {
-    logEvent("battery", "電壓 %.2f V 低於 %.1f V：停車保護電池", v, BATTERY_CRITICAL_V);
-  } else if (batteryLow()) {
-    logEvent("battery", "電壓 %.2f V 低於 %.1f V：低電量提醒", v, BATTERY_LOW_V);
-  } else {
-    return;
+  BatteryNotice n = v < BATTERY_ABSENT_V ? BatteryNotice::ABSENT
+                    : batteryCritical()  ? BatteryNotice::CRITICAL
+                    : batteryLow()       ? BatteryNotice::LOW_V
+                                         : BatteryNotice::OK;
+  if (n == lastBatteryNotice) return;
+  bool important = n == BatteryNotice::ABSENT || n == BatteryNotice::CRITICAL ||
+                   lastBatteryNotice == BatteryNotice::ABSENT || lastBatteryNotice == BatteryNotice::NONE;
+  if (!important && now - lastBatteryNoticeMs < 30000) return;
+  lastBatteryNotice = n;
+  lastBatteryNoticeMs = now;
+  switch (n) {
+    case BatteryNotice::ABSENT:
+      logEvent("battery", "電壓 %.2f V：讀不到馬達電池 → 馬達不會轉（只插 USB、電池開關沒開屬正常；開著的話檢查分壓線和 GND 共地）", v);
+      break;
+    case BatteryNotice::CRITICAL:
+      logEvent("battery", "電壓 %.2f V 低於 %.1f V：停車保護電池", v, BATTERY_CRITICAL_V);
+      break;
+    case BatteryNotice::LOW_V:
+      logEvent("battery", "電壓 %.2f V 低於 %.1f V：低電量提醒", v, BATTERY_LOW_V);
+      break;
+    default:
+      logEvent("battery", "電壓 %.2f V：正常", v);
+      break;
   }
-  batteryNoticeLogged = true;
+}
+
+// 三顆超音波都很久沒收到回音（D29）：防撞輔助、自動避障都等於沒作用，記 LOG 提醒
+void logSonarSilence() {
+  bool silent = sonarAllSilentMs() > SONAR_SILENT_WARN_MS;
+  if (silent && !sonarSilentLogged) {
+    logEvent("sonar", "三顆超音波 %lu 秒都沒收到回音：防撞沒作用！檢查超音波 5V（吃 L298N 的 5V，電池開關要開）和 GND 共地",
+             sonarAllSilentMs() / 1000);
+  } else if (!silent && sonarSilentLogged) {
+    logEvent("sonar", "超音波恢復收到回音");
+  }
+  sonarSilentLogged = silent;
 }
 
 void logSnapshotIfDue(const GamepadState& gp, int leftCm, int centerCm, int rightCm, int leftPct, int rightPct) {
@@ -324,16 +372,13 @@ void loop() {
     motorsStop();
     logFlushAll();
     Serial.flush();
-    phonePrepareRestart(true);  // D25：不關 WiFi 直接重開（關 WiFi 會當機）、重開後手把優先重連
+    phonePrepareRestart();  // D25：不關 WiFi 直接重開（關 WiFi 會當機）
     ESP.restart();
   }
-  // 手把和手機互斥（D18、D24）：手把在線 → 手機只能看 LOG（WiFi 不關，關 WiFi 曾讓系統當機）；
-  // 手機連在熱點上 → 暫停搜尋手把（藍牙搜尋會佔用天線，網頁會打不開）
-  phoneSetGamepadPresent(gamepadPresent());
+  radioUpdate();  // 長按模式按鈕 → 切換藍牙／WiFi 並重開機（D30）
   // 手把連著時不寫 Flash LOG（D22）：寫 Flash 會讓藍牙收資料出問題（Joy-Con 卡住、當機）
   logSetFlashAllowed(!gamepadPresent());
-  phoneUpdate();
-  gamepadSetAccepting(!phoneBlocksGamepad());
+  phoneUpdate();  // 藍牙模式沒開 WiFi，什麼都不做
   sonarUpdate();
   batteryUpdate();
 
@@ -394,11 +439,19 @@ void loop() {
     cmdRightPct = rightPct;
 
     if (batteryCritical()) {
-      // LG MJ1 沒有保護板，電壓太低一定要停車，避免電池過度放電
+      // LG MJ1 沒有保護板，電壓太低一定要停車，避免電池過度放電。
+      // 讀不到電池（< BATTERY_ABSENT_V）也一樣不能開：量不到電壓就保護不了電池
+      bool overriding = leftPct != 0 || rightPct != 0;
+      if (overriding && !batteryStopLogged) {
+        logEvent("battery", "電池保護擋住駕駛：讀值 %.2f V（%s），馬達輸出強制 0", batteryVolts(),
+                 batteryVolts() < BATTERY_ABSENT_V ? "讀不到電池：電池開關、分壓線、GND 共地" : "電池太低，請充電");
+      }
+      batteryStopLogged = batteryStopLogged || overriding;
       leftPct = rightPct = 0;
       rumble(RUMBLE_WARN_MS);
-    } else if (batteryLow()) {
-      rumble(RUMBLE_WARN_MS);
+    } else {
+      batteryStopLogged = false;
+      if (batteryLow()) rumble(RUMBLE_WARN_MS);
     }
 
     if (brake) {
@@ -413,6 +466,7 @@ void loop() {
   }
 
   logBatteryNotice();
+  logSonarSilence();
   logSnapshotIfDue(gp, leftCm, centerCm, rightCm, leftPct, rightPct);
   sendPhoneStatus(gp, leftCm, centerCm, rightCm, cmdLeftPct, cmdRightPct, leftPct, rightPct);
 

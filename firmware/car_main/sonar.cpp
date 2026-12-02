@@ -21,6 +21,7 @@ unsigned long dropouts[SONAR_COUNT] = {0, 0, 0};
 unsigned long ghosts[SONAR_COUNT] = {0, 0, 0};
 int pendingCm[SONAR_COUNT] = {-1, -1, -1};  // 突然變近、還在等確認的讀值（-1 = 沒有）
 unsigned long pendingMs[SONAR_COUNT] = {0, 0, 0};
+unsigned long lastEchoMs = 0;  // 任一顆最近一次收到回音（包含還在等確認的讀值）
 int orderIndex = 0;
 unsigned long lastPingMs = 0;
 
@@ -67,6 +68,7 @@ bool sonarUpdate() {
 
   int cm = measureCm(i);
   if (cm >= 0) {
+    lastEchoMs = now;
     // 假回音確認（D20，只用在左前、右前）：2026-12-01 第二次 LOG，沒固定的超音波常單獨一顆讀到 9～13 cm、
     // 另外兩顆 300 → 手動路中誤停、自動一直後退。側邊讀值「突然變近很多」先不採用，
     // SONAR_CONFIRM_WINDOW_MS 內同一顆再量到差不多的距離才算數（中間漏回音不影響）。
@@ -110,6 +112,10 @@ unsigned long sonarTakeDropouts(SonarId id) {
 int sonarPendingCm(SonarId id) {
   if (pendingCm[id] < 0 || millis() - pendingMs[id] > SONAR_CONFIRM_WINDOW_MS) return -1;
   return pendingCm[id];
+}
+
+unsigned long sonarAllSilentMs() {
+  return millis() - lastEchoMs;
 }
 
 unsigned long sonarTakeGhosts(SonarId id) {

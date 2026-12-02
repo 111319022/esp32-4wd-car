@@ -23,3 +23,7 @@ int sonarPendingCm(SonarId id);
 
 // 從上次呼叫到現在，這顆有幾次「突然變近、但沒被證實」的假回音被擋掉（正前永遠是 0）（給 LOG 快照用，呼叫後歸零）
 unsigned long sonarTakeGhosts(SonarId id);
+
+// 三顆都多久沒收到任何回音（ms）。很久都沒有 → 多半是超音波沒電（電池開關沒開：超音波吃 L298N 的 5V）、
+// GND 沒共地或線鬆了；這時防撞輔助完全沒作用（D29：主程式會記 LOG 提醒）
+unsigned long sonarAllSilentMs();

@@ -41,7 +41,7 @@ void gamepadBegin();
 // 有手把在線（連上就算，包含還在歸零）；主程式用來決定要用手把還是手機（D18）
 bool gamepadPresent();
 
-// 要不要接受手把連線：手機遙控中設成 false（停止搜尋，新連上的手把會被斷開）
+// 要不要接受手把連線：WiFi 模式（D30）設成 false（停止搜尋，連上的手把會被斷開）
 void gamepadSetAccepting(bool accept);
 
 // 每次 loop 呼叫一次

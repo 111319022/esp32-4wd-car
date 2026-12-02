@@ -31,23 +31,14 @@
 //   l <一行>   LOG（事件 E 與狀態快照 S，格式和 Flash LOG 相同）
 //   s <JSON>   車子狀態，每 PHONE_STATUS_MS 一次
 //   v <ms>     震動
-//   i <訊息>   提示訊息（例如「手把使用中，手機只能看 LOG」）
+//   i <訊息>   提示訊息（例如「手機網路太慢，漏掉 LOG」）
 
 namespace {
 
 enum class Conn { NONE, HANDSHAKE, OPEN };
 
 char ssid[32];
-bool wifiOn = false;
-bool padPresent = false;
-bool viewOnly = false;  // 手把在線：手機只能看 LOG（D24 起 WiFi 不關）
-// 這支手機連在熱點上的期間，手把曾經連上過：之後手把斷線也要能重新連（不因為手機在看 LOG 就停止搜尋手把）
-bool padSeenDuringStation = false;
-// D25：手把使用中重開機的話，下次開機一開始手機在熱點上也不擋手把。
-// 旗標放 noinit（重開機不清除；開電源時是亂數，所以要對 magic 且開機原因不是 POWERON）
-constexpr uint32_t PAD_KEEP_MAGIC = 0x4A43504Bu;  // "JCPK"
-__NOINIT_ATTR uint32_t padKeepMagic;
-bool resumePad = false;  // 這次開機是手把使用中重開機：開機後 PHONE_RESUME_PAD_WINDOW_MS 內手機連上也不擋手把
+bool wifiOn = false;  // 只有 WiFi 模式（D30）才會開；藍牙模式整個手機功能都不動
 
 WiFiServer pageServer(80);
 WiFiServer wsServer(PHONE_WS_PORT);
@@ -82,7 +73,6 @@ GamepadState state;
 
 unsigned long lastRumbleMs = 0;
 unsigned long lastStatusMs = 0;
-unsigned long lastViewOnlyNoticeMs = 0;
 int stationCount = 0;  // 連在熱點上的手機數（每 STATION_POLL_MS 查一次）
 unsigned long lastStationPollMs = 0;
 constexpr unsigned long STATION_POLL_MS = 100;  // 手機一連上熱點就要盡快讓出天線（DHCP 要在幾秒內完成）
@@ -223,7 +213,7 @@ void releaseControl(const char* why) {
   stalled = false;
   cmdThrottle = cmdSteer = 0;
   cmdBoost = false;
-  logEvent("phone", "手機停止遙控（%s）；重新接受手把連線", why);
+  logEvent("phone", "手機停止遙控（%s）", why);
 }
 
 void dropClient(const char* why) {
@@ -239,13 +229,6 @@ void dropClient(const char* why) {
 
 void onControl(int throttle, int steer, bool boost) {
   unsigned long now = millis();
-  if (viewOnly) {
-    if (now - lastViewOnlyNoticeMs > 2000) {
-      lastViewOnlyNoticeMs = now;
-      queueMessage('i', "手把使用中，手機只能看 LOG，不能開車");
-    }
-    return;
-  }
   ctrlCount++;
   lastCtrlMs = now;
   cmdThrottle = constrain(throttle, -512, 512);
@@ -255,7 +238,7 @@ void onControl(int throttle, int steer, bool boost) {
     controlling = true;
     waitNeutral = true;
     stalled = false;
-    logEvent("phone", "手機開始遙控：停止搜尋手把；搖桿放開（回中）後就能開車");
+    logEvent("phone", "手機開始遙控：搖桿放開（回中）後就能開車");
   }
   if (stalled) {
     stalled = false;
@@ -604,19 +587,14 @@ void wifiStart() {
   wsServer.begin();
   wsServer.setNoDelay(true);
   wifiOn = true;
+  // WiFi 模式不用手把（D30）：天線一律 WiFi 優先（藍牙還是會由開發板套件初始化，但不搜尋、不連線）
+  esp_coex_preference_set(ESP_COEX_PREFER_WIFI);
   if (ok) {
     logEvent("phone", "WiFi 熱點已開啟：%s（密碼 %s），手機連上後開 http://%s", ssid, PHONE_WIFI_PASSWORD,
              WiFi.softAPIP().toString().c_str());
   } else {
     logEvent("phone", "WiFi 熱點開啟失敗");
   }
-}
-
-// 天線優先權：手把在線 → 藍牙優先；有手機連熱點 → WiFi 優先（不然 iPhone 無法加入，D18）；都沒有 → 平衡
-void applyCoex() {
-  if (!wifiOn) return;
-  esp_coex_preference_set(padPresent ? ESP_COEX_PREFER_BT
-                                     : (stationCount > 0 ? ESP_COEX_PREFER_WIFI : ESP_COEX_PREFER_BALANCE));
 }
 
 // 注意：執行中不要關 WiFi（D24）。2026-12-02 core dump：Joy-Con 連上時呼叫 WiFi.softAPdisconnect(true)／
@@ -646,32 +624,13 @@ void onLogLine(const char* line) {
 void phoneBegin() {
   snprintf(ssid, sizeof(ssid), "%s", PHONE_WIFI_SSID);
   logSetListener(&onLogLine);
-  resumePad = padKeepMagic == PAD_KEEP_MAGIC && esp_reset_reason() != ESP_RST_POWERON;
-  padKeepMagic = 0;
-  if (resumePad) logEvent("phone", "上次是手把使用中重開機：%lu 秒內手機連上熱點也照樣接受手把重連", PHONE_RESUME_PAD_WINDOW_MS / 1000);
   wifiStart();
 }
 
-void phonePrepareRestart(bool keepGamepad) {
+void phonePrepareRestart() {
   // esp_restart() 會先跑關機處理，其中 esp_wifi_stop() 在藍牙開著時會當機
   // （2026-12-02 core dump：D21 自動重開機變成 PANIC）。拿掉它直接重開，硬體重設本來就會重設 WiFi
   if (wifiOn) esp_unregister_shutdown_handler((shutdown_handler_t)esp_wifi_stop);
-  if (keepGamepad) padKeepMagic = PAD_KEEP_MAGIC;
-}
-
-void phoneSetGamepadPresent(bool present) {
-  if (present == padPresent) return;
-  padPresent = present;
-  viewOnly = present;
-  padKeepMagic = present ? PAD_KEEP_MAGIC : 0;  // 手把連著時當機重開，也讓手把優先重連
-  if (present) {
-    padSeenDuringStation = true;
-    releaseControl("手把連上了");
-    logEvent("phone", "手把使用中：WiFi 熱點保持開著（天線藍牙優先），手機只能看 LOG");
-  } else {
-    logEvent("phone", "手把離線：手機可以重新遙控");
-  }
-  applyCoex();
 }
 
 void phoneUpdate() {
@@ -695,22 +654,9 @@ void phoneUpdate() {
       lastStationPollMs = now;
       int n = WiFi.softAPgetStationNum();
       if (n != stationCount) {
-        // 天線優先權：有手機時給 WiFi（主程式同時停止搜尋手把），沒手機時恢復平衡，讓手把配對順利。
-        // 2026-12-01 實測：藍牙開著時，只停止搜尋還不夠，要再加上 WiFi 優先，iPhone 才拿得到 IP、打得開網頁。
-        // 手把在線時維持藍牙優先（applyCoex）
-        if (stationCount == 0) {
-          bool resume = resumePad && now < PHONE_RESUME_PAD_WINDOW_MS;
-          padSeenDuringStation = padPresent || resume;
-          if (resume && !padPresent) logEvent("phone", "手把使用中重開機後手機自動連回熱點：不停止搜尋手把（D25）");
-        }
-        resumePad = false;
         bool joined = n > stationCount;
         stationCount = n;
-        if (n == 0) padSeenDuringStation = false;
-        applyCoex();
-        const char* coexName = padPresent ? "藍牙優先（手把在線）" : (n > 0 ? "WiFi 優先" : "平衡");
-        logEvent("phone", joined ? "手機連上 WiFi 熱點（%d 支）：天線%s" : "手機離開 WiFi 熱點（剩 %d 支）：天線%s", n,
-                 coexName);
+        logEvent("phone", joined ? "手機連上 WiFi 熱點（%d 支）" : "手機離開 WiFi 熱點（剩 %d 支）", n);
       }
     }
     if (txDropped > 0 && conn == Conn::OPEN && txLen < sizeof(tx) / 2) {
@@ -723,7 +669,7 @@ void phoneUpdate() {
   }
 
   GamepadState next;
-  bool ready = wifiOn && conn == Conn::OPEN && controlling && !stalled && !viewOnly;
+  bool ready = wifiOn && conn == Conn::OPEN && controlling && !stalled;
   if (ready) {
     next.throttle = cmdThrottle;
     next.steer = cmdSteer;
@@ -737,11 +683,6 @@ void phoneUpdate() {
   modePressed = false;
   uTurnPressed = false;
   state = next;
-}
-
-bool phoneBlocksGamepad() {
-  if (controlling) return true;
-  return wifiOn && stationCount > 0 && !padSeenDuringStation;
 }
 
 bool phoneControlling() {
@@ -796,13 +737,9 @@ GamepadState emptyState;
 }
 
 void phoneBegin() {}
-void phonePrepareRestart(bool) {}
+void phonePrepareRestart() {}
 void phoneUpdate() {}
-void phoneSetGamepadPresent(bool) {}
 bool phoneControlling() {
-  return false;
-}
-bool phoneBlocksGamepad() {
   return false;
 }
 const GamepadState& phoneState() {
