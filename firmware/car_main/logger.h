@@ -5,12 +5,15 @@
 // - 寫 Flash 會讓程式卡住數 ms～數十 ms，所以先存在 RAM，等車子停住 LOG_FLUSH_STOPPED_MS 才寫入；
 //   行駛中暫存快滿（LOG_FORCE_FLUSH_BYTES）才分段寫入。斷電前還沒寫入的那幾秒會不見。
 // - 手把連著時完全不寫 Flash（D22，logSetFlashAllowed）：要保留這次的 LOG，先關手把（斷線）再關電源。
+// - RAM 暫存放在重開機不清除的記憶體（D24）：PANIC、看門狗、程式重開機後，下次開機會先把上一次還沒寫的部分
+//   補寫進 Flash（排在新的「開機」那行之前）。BROWNOUT 不一定保得住；直接關電源一定會不見。
 // - 兩個檔案輪流用：/log.txt 超過 LOG_FILE_MAX_BYTES 就改名成 /log_old.txt（舊的刪掉），再開新檔
 //
 // 序列埠指令（115200，結尾換行；tools/gamepad_monitor.html 的按鈕就是送這些）：
 //   log dump   把整份 LOG 送到電腦（送的期間車子強制停車）
 //   log clear  清除 LOG
 //   log info   顯示 LOG 大小
+//   log reboot 測試用：不寫 Flash 直接重開機，確認下次開機會補回 RAM 暫存（D24）
 #pragma once
 
 #include <stddef.h>

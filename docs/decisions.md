@@ -152,7 +152,7 @@
 - **原因**：沒帶手把時也要能測車、展示；車子跑起來時沒接電腦，手機看即時 LOG 比事後插 USB 下載方便。
 - **做法**：
   - 網頁內建在韌體（`phone_page.h`），手機不用裝 App，iPhone、Android 都能用。即時資料走 WebSocket（81 埠），**自己寫極簡 WebSocket 伺服器**，不用另外安裝函式庫。
-  - **和手把互斥**（延續 D15「一次只用一支」）：手把一連上就**關掉 WiFi**（WiFi 和藍牙共用天線，同時開會讓手把延遲變大），手機會斷線；手把斷線後重新開熱點。手機遙控中呼叫 `BP32.enableNewBluetoothConnections(false)`，不接受手把。`PHONE_KEEP_WIFI_WITH_GAMEPAD` 改成 true 時，手把在線也保留 WiFi，但手機只能看 LOG、不能開（拿來比較 WiFi 開著時手把的 `hz` 有沒有變低）。
+  - **和手把互斥**（延續 D15「一次只用一支」）：（**D24 改成：WiFi 不關，手機只能看 LOG**）手把一連上就**關掉 WiFi**（WiFi 和藍牙共用天線，同時開會讓手把延遲變大），手機會斷線；手把斷線後重新開熱點。手機遙控中呼叫 `BP32.enableNewBluetoothConnections(false)`，不接受手把。`PHONE_KEEP_WIFI_WITH_GAMEPAD` 改成 true 時，手把在線也保留 WiFi，但手機只能看 LOG、不能開（拿來比較 WiFi 開著時手把的 `hz` 有沒有變低）。
   - 熱點最多只讓 1 支手機連。
   - **手機一連上熱點，就停止搜尋手把、天線改成 WiFi 優先**（`esp_coex_preference_set(ESP_COEX_PREFER_WIFI)`）；手機離開熱點後恢復搜尋、天線恢復平衡。見下方「2026-12-01 實測」。
   - 送資料給手機一律用不等待的 `send(MSG_DONTWAIT)`：排隊送不出去就丟掉，網路卡住也不會卡住 loop。
@@ -294,3 +294,15 @@
 - **決定**：`GAMEPAD_RUMBLE_ENABLED = false`：連線時不送 0x48，防撞、低電量也不送震動給手把（手機網頁照常）。D21 斷開後等待縮短為 1 秒（`PAD_DISCONNECT_WAIT_MS`），卡死時早點重開機。D22（手把連著不寫 Flash）先保留。
 - **影響**：期末驗收「防撞時手把震動」暫時做不到（防撞照樣停車）。之後可試：只在剛擋下時震一次、或換新版 Bluepad32，再打開。
 - **驗證**：關掉震動後，右 Joy-Con 撞東西、停很久都不應該再卡住；還會卡住就是連線本身（Joy-Con 電量、距離、Bluepad32 4.1.0）的問題，改用左 Joy-Con 比對。
+
+### D24. 重開機後補回 RAM 裡的 LOG、手把連上時不關 WiFi（2026-12-02）
+
+- **問題**：D23 版又回報「撞到東西整台停住」。LOG（開機 #63～#66）：#63 很快連上 Joy-Con 後 **BROWNOUT** 重開機；#64 連上 Joy-Con 的那一刻 **PANIC**；#65 連上 Joy-Con 後沒有紀錄（直接關電）。Joy-Con 連著時 LOG 只在 RAM（D22），所以三段的過程全部不見，撞到的經過看不到。
+  - core dump（#64 的 PANIC）：當機的是系統工作 `sys_evt`（DebugException，堆疊用爆），當時主程式在 `phoneSetGamepadPresent(true)` → `WiFi.softAPdisconnect(true)` → `esp_wifi_stop()`，也就是 **D18「手把連上就關 WiFi」**。#63 關 WiFi 時沒事，偶爾才當。`sys_evt` 的堆疊大小寫死在 esp32_bluepad32 套件編好的系統裡，改不到。
+  - BROWNOUT 推測是撞到後頂著障礙物、馬達卡住電流大，5 V 掉下去；沒有 LOG 無法確認。
+- **決定**：
+  1. **重開機後補回 RAM 暫存**：ESP32 重開機（PANIC、看門狗、程式重開機）不會清 RAM，而且每次開機 malloc 順序一樣、暫存拿到同一個位址。把「位址、長度、內容檢查碼」放在重開機不清除的 noinit 變數（32 KB 暫存本身放不進 noinit，靜態記憶體不夠），下次開機（不是開電源）位址相同、檢查碼對得上，就把上一次還沒寫的部分立刻補寫進 Flash（排在新的「開機 #N」之前），並記一筆「補回第 #N 次開機…」。BROWNOUT 不一定保得住；直接關電源一定不見，所以「先關手把再關電源」照舊。序列埠新增 `log reboot`（測試用：不寫 Flash 直接重開機）。
+  2. **執行中不開關 WiFi**：熱點開機後一直開著。手把連上時手機改成只能看 LOG，天線改成**藍牙優先**（`ESP_COEX_PREFER_BT`）；手把離線恢復原本規則。拿掉 `PHONE_KEEP_WIFI_WITH_GAMEPAD`。手機在熱點上看 LOG 時，如果這段期間手把曾經連過，手把斷線後仍可重新連（`phoneBlocksGamepad()`），不會被手機擋住。
+- **好處**：開 Joy-Con 時可以用手機即時看 LOG（手把連著時 LOG 不寫 Flash，剛好補上）。
+- **風險**：WiFi 開著可能讓 Joy-Con 連線變差 → 看 LOG 快照的 `hz` 和 D23 時（右 Joy-Con 36～50）比；變差再想辦法（例如開機時就決定這次用手把還是手機）。
+- **驗證**：`log reboot` 實測補回正常（#68 → #69）。待實車：Joy-Con 連上不再 PANIC、`hz` 沒有變差；出事重開機後 LOG 有補回；手把連著時手機看得到即時 LOG、按遙控會提示「只能看 LOG」。

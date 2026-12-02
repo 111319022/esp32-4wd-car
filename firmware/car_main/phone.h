@@ -5,8 +5,8 @@
 //   - 單一浮動搖桿：在搖桿區任何位置按下就是中心，上下 = 油門、左右 = 轉向（和單支 Joy-Con 一樣，一根拇指操作）
 //
 // 安全設計：
-//   - 和手把互斥（延續 D15「一次只用一支」）：手把在線時關 WiFi（PHONE_KEEP_WIFI_WITH_GAMEPAD = true 時改成只能看 LOG）；
-//     手機遙控中不接受手把連線
+//   - 和手把互斥（延續 D15「一次只用一支」）：手把在線時手機只能看 LOG，天線改成藍牙優先；
+//     WiFi 熱點開機後一直開著，執行中不關（D24：關 WiFi 曾讓系統當機）；手機遙控中不接受手把連線
 //   - 遙控中每 PHONE_CONTROL_INTERVAL_MS 送一次搖桿值，超過 PHONE_CONTROL_TIMEOUT_MS 沒收到就停車；
 //     恢復後要先放開搖桿（回中）才能繼續開
 //   - 熱點最多只讓一支手機連；重新載入網頁會先停車
@@ -20,15 +20,16 @@ void phoneBegin();
 // 每次 loop 呼叫一次（在 gamepadUpdate() 之後）
 void phoneUpdate();
 
-// 主程式每圈告知手把在不在線：在線就關 WiFi（或改成只能看 LOG），離線就重新開熱點
+// 主程式每圈告知手把在不在線：在線就讓手機只能看 LOG、天線藍牙優先；離線就恢復
 void phoneSetGamepadPresent(bool present);
 
 // 手機正在遙控（按了「開始遙控」）：這段期間不接受手把連線
 bool phoneControlling();
 
-// 有手機連在 WiFi 熱點上（不一定開了網頁）：這段期間暫停搜尋手把、天線改成 WiFi 優先，
-// 不然藍牙會佔用天線，iPhone 拿不到 IP、顯示「無法加入」（2026-12-01 實測，見 decisions.md D18）
-bool phoneHasStation();
+// 主程式要暫停搜尋手把：手機正在遙控，或有手機連在 WiFi 熱點上（不一定開了網頁）——
+// 不然藍牙會佔用天線，iPhone 拿不到 IP、顯示「無法加入」（2026-12-01 實測，見 decisions.md D18）。
+// 例外：這支手機連著的期間手把曾經連上過（手機在旁邊看 LOG），手把斷線後仍要能重新連（D24）
+bool phoneBlocksGamepad();
 
 // 手機的搖桿狀態，格式和手把相同；connected = false 時主程式會停車
 const GamepadState& phoneState();

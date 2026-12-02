@@ -38,7 +38,9 @@ enum class Conn { NONE, HANDSHAKE, OPEN };
 char ssid[32];
 bool wifiOn = false;
 bool padPresent = false;
-bool viewOnly = false;  // 手把在線且保留 WiFi：手機只能看 LOG
+bool viewOnly = false;  // 手把在線：手機只能看 LOG（D24 起 WiFi 不關）
+// 這支手機連在熱點上的期間，手把曾經連上過：之後手把斷線也要能重新連（不因為手機在看 LOG 就停止搜尋手把）
+bool padSeenDuringStation = false;
 
 WebServer http(80);
 WiFiServer wsServer(PHONE_WS_PORT);
@@ -451,17 +453,16 @@ void wifiStart() {
   }
 }
 
-void wifiStop() {
+// 天線優先權：手把在線 → 藍牙優先；有手機連熱點 → WiFi 優先（不然 iPhone 無法加入，D18）；都沒有 → 平衡
+void applyCoex() {
   if (!wifiOn) return;
-  dropClient("WiFi 關閉");
-  stationCount = 0;
-  esp_coex_preference_set(ESP_COEX_PREFER_BALANCE);
-  http.stop();
-  wsServer.end();
-  WiFi.softAPdisconnect(true);
-  WiFi.mode(WIFI_OFF);
-  wifiOn = false;
+  esp_coex_preference_set(padPresent ? ESP_COEX_PREFER_BT
+                                     : (stationCount > 0 ? ESP_COEX_PREFER_WIFI : ESP_COEX_PREFER_BALANCE));
 }
+
+// 注意：執行中不要關 WiFi（D24）。2026-12-02 core dump：Joy-Con 連上時呼叫 WiFi.softAPdisconnect(true)／
+// esp_wifi_stop()，系統工作 sys_evt 堆疊爆掉 → PANIC。Arduino 套件編好的系統改不到這個堆疊大小，
+// 所以熱點開機後就一直開著，手把在線時只是讓手機變成只能看 LOG
 
 // logger 每記一行就呼叫這裡：存進 history，有手機就順便送出
 void onLogLine(const char* line) {
@@ -497,19 +498,15 @@ void phoneBegin() {
 void phoneSetGamepadPresent(bool present) {
   if (present == padPresent) return;
   padPresent = present;
+  viewOnly = present;
   if (present) {
-    if (PHONE_KEEP_WIFI_WITH_GAMEPAD) {
-      viewOnly = true;
-      releaseControl("手把連上了");
-      logEvent("phone", "手把使用中：手機只能看 LOG");
-    } else {
-      logEvent("phone", "手把使用中：關閉 WiFi 熱點（避免干擾藍牙），手機會斷線");
-      wifiStop();
-    }
+    padSeenDuringStation = true;
+    releaseControl("手把連上了");
+    logEvent("phone", "手把使用中：WiFi 熱點保持開著（天線藍牙優先），手機只能看 LOG");
   } else {
-    viewOnly = false;
-    wifiStart();
+    logEvent("phone", "手把離線：手機可以重新遙控");
   }
+  applyCoex();
 }
 
 void phoneUpdate() {
@@ -534,10 +531,16 @@ void phoneUpdate() {
       int n = WiFi.softAPgetStationNum();
       if (n != stationCount) {
         // 天線優先權：有手機時給 WiFi（主程式同時停止搜尋手把），沒手機時恢復平衡，讓手把配對順利。
-        // 2026-12-01 實測：藍牙開著時，只停止搜尋還不夠，要再加上 WiFi 優先，iPhone 才拿得到 IP、打得開網頁
-        esp_coex_preference_set(n > 0 ? ESP_COEX_PREFER_WIFI : ESP_COEX_PREFER_BALANCE);
-        logEvent("phone", n > stationCount ? "手機連上 WiFi 熱點（%d 支）：天線改成 WiFi 優先" : "手機離開 WiFi 熱點（剩 %d 支）：天線恢復平衡", n);
+        // 2026-12-01 實測：藍牙開著時，只停止搜尋還不夠，要再加上 WiFi 優先，iPhone 才拿得到 IP、打得開網頁。
+        // 手把在線時維持藍牙優先（applyCoex）
+        if (stationCount == 0) padSeenDuringStation = padPresent;
+        bool joined = n > stationCount;
         stationCount = n;
+        if (n == 0) padSeenDuringStation = false;
+        applyCoex();
+        const char* coexName = padPresent ? "藍牙優先（手把在線）" : (n > 0 ? "WiFi 優先" : "平衡");
+        logEvent("phone", joined ? "手機連上 WiFi 熱點（%d 支）：天線%s" : "手機離開 WiFi 熱點（剩 %d 支）：天線%s", n,
+                 coexName);
       }
     }
     if (txDropped > 0 && conn == Conn::OPEN && txLen < sizeof(tx) / 2) {
@@ -562,8 +565,9 @@ void phoneUpdate() {
   state = next;
 }
 
-bool phoneHasStation() {
-  return wifiOn && stationCount > 0;
+bool phoneBlocksGamepad() {
+  if (controlling) return true;
+  return wifiOn && stationCount > 0 && !padSeenDuringStation;
 }
 
 bool phoneControlling() {
@@ -623,7 +627,7 @@ void phoneSetGamepadPresent(bool) {}
 bool phoneControlling() {
   return false;
 }
-bool phoneHasStation() {
+bool phoneBlocksGamepad() {
   return false;
 }
 const GamepadState& phoneState() {

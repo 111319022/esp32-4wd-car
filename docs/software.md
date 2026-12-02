@@ -21,7 +21,7 @@
 
 每圈 loop 依序：
 
-1. `gamepadUpdate()`：讀手把；接著 `phoneSetGamepadPresent()`／`phoneUpdate()`：手把在線就關 WiFi，否則處理手機網頁與 WebSocket；手機遙控中呼叫 `gamepadSetAccepting(false)` 不接受手把。手把在線用手把的搖桿值，否則用手機的（D18）
+1. `gamepadUpdate()`：讀手把；接著 `phoneSetGamepadPresent()`／`phoneUpdate()`：處理手機網頁與 WebSocket（手把在線時手機只能看 LOG，WiFi 不關，D24）；手機遙控中呼叫 `gamepadSetAccepting(false)` 不接受手把。手把在線用手把的搖桿值，否則用手機的（D18）
 2. `sonarUpdate()`：距離上次量測滿 30 ms 才量下一顆（左 → 中 → 右），每顆約每 90 ms 更新一次
 3. `batteryUpdate()`：每 100 ms 取樣、平滑
 4. 依模式算出左右輪速度（%）
@@ -246,7 +246,8 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 - 先存在 RAM 暫存（`LOG_RAM_BUFFER_BYTES` 32 KB）。車子停住 `LOG_FLUSH_STOPPED_MS`（1 秒）後，有事件、或暫存超過 512 B、或距上次寫入超過 5 秒，就分段寫進 Flash（每圈最多 `LOG_FLUSH_CHUNK_BYTES` 1 KB）。
 - 行駛中不寫（寫 Flash 會卡住數 ms～數十 ms）；沒有手把（手機遙控）時暫存超過 `LOG_FORCE_FLUSH_BYTES`（30 KB）才強制寫。滿了就丟掉**最舊**的幾行（留下出事前最近的紀錄），寫入時記一筆丟了多少。
 - `/log.txt` 超過 `LOG_FILE_MAX_BYTES`（128 KB）就改名成 `/log_old.txt`，舊的刪掉；最多約 256 KB，可以開車時約 1 小時。
-- 還沒寫進 Flash 的會在斷電、當機時不見，所以**先關手把、等 2 秒再關電源**。當機（PANIC）的位置另外存在 Flash 的 core dump 分割區（0x3F0000），可以用 esptool `read_flash` 讀出來，再用 `esp-coredump` 和燒錄時的 `car_main.ino.elf` 解讀。
+- **重開機補回（D24）**：暫存每次開機都在同一個位址，標頭（位址、長度、內容檢查碼）放在重開機不清除的 noinit 變數。PANIC、看門狗、程式重開機後，下次開機檢查通過就先把上一次還沒寫的內容補寫進 Flash（在新的「開機 #N」那行之前），並記「補回第 #N 次開機…」。BROWNOUT 不一定保得住。
+- 還沒寫進 Flash 的會在**斷電**時不見，所以**先關手把、等 2 秒再關電源**。當機（PANIC）的位置另外存在 Flash 的 core dump 分割區（0x3F0000），可以用 esptool `read_flash` 讀出來，再用 `esp-coredump` 和燒錄時的 `car_main.ino.elf` 解讀。
 
 序列埠指令（115200，Arduino IDE 序列埠監控視窗也能打，結尾要換行）：
 
@@ -255,6 +256,7 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 | `log dump` | 先停車、把暫存寫進 Flash，再送出 `=== LOG DUMP BEGIN boot=… bytes=… ===`、整份 LOG、`=== LOG DUMP END … ===`。送的期間車子強制停車、其他輸出暫停；分段送，不會卡住 loop |
 | `log info` | 顯示開機次數、兩個檔案大小、RAM 暫存用量 |
 | `log clear` | 刪除兩個檔案與暫存 |
+| `log reboot` | 測試用：不寫 Flash 直接重開機，下次開機應出現「補回第 #N 次開機…」（D24） |
 
 監看網頁的「下載車上 LOG」就是送 `log dump`，收完存成 `car_flash_log_<時間>.txt`。
 
@@ -263,7 +265,7 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 沒帶手把時用手機開車，也可以只拿手機看即時 LOG。操作步驟見 `docs/operation.md`。
 
 - ESP32 開 WiFi 熱點 `PHONE_WIFI_SSID`（`manhengwuli-car`）、密碼 `PHONE_WIFI_PASSWORD`（`170170170`），最多 1 支手機連線。網頁在 `http://192.168.4.1`（80 埠，內建 `WebServer`），即時資料走 WebSocket（`PHONE_WS_PORT` 81 埠，`phone.cpp` 自己實作，只支援單一連線與 125 bytes 以內的短訊息）。
-- **和手把互斥**：手把在線（`gamepadPresent()`）就關 WiFi；手把斷線後重開熱點。手機連在熱點上（`phoneHasStation()`，每 100 ms 查一次）或遙控中（`phoneControlling()`）時，呼叫 `gamepadSetAccepting(false)` 停止搜尋手把、新連上的手把會被斷開，並把天線改成 WiFi 優先（`esp_coex_preference_set`）；手機離開熱點後恢復。**少了這一步 iPhone 會拿不到 IP、顯示「無法加入」**（2026-12-01 實測，見 decisions.md D18）。`PHONE_KEEP_WIFI_WITH_GAMEPAD = true` 時手把在線也保留 WiFi，但手機只能看 LOG。
+- **和手把互斥**：熱點開機後一直開著，**執行中不關 WiFi**（D24：Joy-Con 連上時關 WiFi 曾讓 `sys_evt` 堆疊爆掉 → PANIC）。手把在線（`gamepadPresent()`）時手機只能看 LOG，天線改成藍牙優先。手機遙控中，或有手機連在熱點上（每 100 ms 查一次）時，`phoneBlocksGamepad()` 為 true → `gamepadSetAccepting(false)` 停止搜尋手把、新連上的手把會被斷開，並把天線改成 WiFi 優先（`esp_coex_preference_set`）；手機離開熱點後恢復。**少了這一步 iPhone 會拿不到 IP、顯示「無法加入」**（2026-12-01 實測，見 decisions.md D18）。例外：這支手機連著期間手把曾經連上過（手機在旁邊看 LOG），手把斷線後仍可重新連。
 - 手機的搖桿狀態也用 `GamepadState`，主程式的混控、防撞、自動避障、電池保護完全共用。
 - 送資料給手機先排進 `PHONE_TX_BUFFER_BYTES`（8 KB）的佇列，再用 `send(MSG_DONTWAIT)` 送出；佇列滿了就丟掉新的 LOG／狀態，網頁會顯示漏掉多少。手機一連上先補送最近 `PHONE_LOG_HISTORY_BYTES`（3 KB）的 LOG。
 - 改網頁直接改 `phone_page.h`（HTML／CSS／JS 都在裡面）。

@@ -1,6 +1,7 @@
 #include "logger.h"
 
 #include <Arduino.h>
+#include <esp_attr.h>
 #include <esp_system.h>
 #include <stdarg.h>
 
@@ -52,10 +53,27 @@ const char* resetReasonName(esp_reset_reason_t reason) {
 const char* const LOG_PATH = "/log.txt";
 const char* const OLD_PATH = "/log_old.txt";
 
+// 重開機後補回 RAM 暫存（D24）：ESP32 重開機（PANIC、看門狗、程式重開機）不會清 RAM，
+// 而且每次開機 malloc 的順序一樣，暫存會拿到同一個位址。所以把「位址、長度、檢查碼」記在
+// 重開機不清除的 noinit 變數裡（32 KB 暫存本身太大，放不進 noinit），下次開機位址相同、檢查碼對得上，
+// 就把上一次還沒寫的內容補寫進 Flash。BROWNOUT 不一定保得住；關電源一定會清掉
+struct KeepHeader {
+  uint32_t magic;
+  uint32_t bootId;  // 這份暫存是第幾次開機記的
+  uint32_t addr;    // 暫存的位址
+  uint32_t cap;
+  uint32_t len;     // 暫存裡有幾個 bytes（都是完整的行）
+  uint32_t sum;     // 暫存內容每個 byte 相加
+  uint32_t check;   // 上面幾個欄位混在一起：檢查標頭有沒有壞
+};
+constexpr uint32_t KEEP_MAGIC = 0x4C4F4732;  // "LOG2"
+__NOINIT_ATTR KeepHeader keep;
+
 bool fsReady = false;
 char* ram = nullptr;  // RAM 暫存：還沒寫進 Flash 的內容（都是完整的行）
 size_t ramCap = 0;
 size_t ramLen = 0;
+uint32_t ramSum = 0;  // ram[0..ramLen) 每個 byte 相加（給重開機後檢查）
 size_t curSize = 0;  // /log.txt 目前大小
 unsigned long droppedBytes = 0;
 bool eventPending = false;  // 暫存裡有事件（不是只有快照）：停車後要盡快寫入
@@ -74,6 +92,43 @@ DumpStage dumpStage = DumpStage::WAIT_STOP;
 File dumpFile;
 size_t dumpSent = 0;
 
+uint32_t keepCheck(const KeepHeader& h) {
+  uint32_t c = h.magic;
+  c = (c << 5 | c >> 27) ^ h.bootId;
+  c = (c << 5 | c >> 27) ^ h.addr;
+  c = (c << 5 | c >> 27) ^ h.cap;
+  c = (c << 5 | c >> 27) ^ h.len;
+  c = (c << 5 | c >> 27) ^ h.sum;
+  return c;
+}
+
+uint32_t byteSum(const char* p, size_t n) {
+  uint32_t s = 0;
+  for (size_t i = 0; i < n; i++) s += static_cast<uint8_t>(p[i]);
+  return s;
+}
+
+// 暫存內容改完後呼叫：更新 noinit 標頭，重開機後才知道暫存裡有多少
+void syncKeep() {
+  keep.len = ramLen;
+  keep.sum = ramSum;
+  keep.check = keepCheck(keep);
+}
+
+// 改暫存內容（搬移）之前呼叫：中途當機的話，下次開機標頭對不上，就當作沒有暫存
+void invalidateKeep() {
+  keep.check = ~keepCheck(keep);
+}
+
+// 上一次開機留下的暫存能不能用：標頭吻合、位址一樣、長度合理、檢查碼對、最後是換行
+bool keepValid() {
+  if (keep.magic != KEEP_MAGIC || keep.check != keepCheck(keep)) return false;
+  if (keep.addr != reinterpret_cast<uint32_t>(ram) || keep.cap != ramCap) return false;
+  if (keep.len == 0 || keep.len > ramCap) return false;
+  if (ram[keep.len - 1] != '\n') return false;
+  return byteSum(ram, keep.len) == keep.sum;
+}
+
 // 把一行（含結尾換行）放進 RAM 暫存
 void appendLine(const char* line, size_t n) {
   if (!ram) return;
@@ -85,12 +140,16 @@ void appendLine(const char* line, size_t n) {
     // 暫存滿了（手把連著不寫 Flash、或一直沒停車）：丟掉最舊的幾行，留下最近的（出事前那幾秒最重要）
     size_t cut = ramLen + n - ramCap;
     while (cut < ramLen && ram[cut - 1] != '\n') cut++;
+    invalidateKeep();
+    ramSum -= byteSum(ram, cut);
     memmove(ram, ram + cut, ramLen - cut);
     ramLen -= cut;
     droppedBytes += cut;
   }
   memcpy(ram + ramLen, line, n);
   ramLen += n;
+  ramSum += byteSum(line, n);
+  syncKeep();
 }
 
 size_t fileSize(const char* path) {
@@ -133,8 +192,11 @@ void flushChunk(size_t maxBytes) {
   if (written != n && !dumping) Serial.printf("[log] 寫入 Flash 不完整：%u／%u bytes\n", written, n);
   curSize += written;
 
+  invalidateKeep();
+  ramSum -= byteSum(ram, n);
   memmove(ram, ram + n, ramLen - n);
   ramLen -= n;
+  syncKeep();
   lastFlushMs = millis();
   if (ramLen == 0) eventPending = false;
 
@@ -215,6 +277,8 @@ void clearLog() {
   }
   curSize = 0;
   ramLen = 0;
+  ramSum = 0;
+  syncKeep();
   droppedBytes = 0;
   eventPending = false;
   logEvent("log", "LOG 已清除");
@@ -258,8 +322,13 @@ void handleCommand(char* line) {
     clearLog();
   } else if (strcmp(line, "log info") == 0) {
     printInfo();
+  } else if (strcmp(line, "log reboot") == 0) {
+    // 測試 D24：不寫 Flash 直接重開機，下次開機應該看到「補回第 #N 次開機…」
+    logEvent("log", "log reboot：不寫 Flash 直接重開機（RAM 暫存 %u bytes）", ramLen);
+    Serial.flush();
+    ESP.restart();
   } else {
-    Serial.println("[log] 指令：log dump（送出 LOG）、log clear（清除）、log info（大小）");
+    Serial.println("[log] 指令：log dump（送出 LOG）、log clear（清除）、log info（大小）、log reboot（測試：直接重開機）");
   }
 #else
   Serial.println("[log] Flash LOG 沒有啟用（config.h 的 FEATURE_FLASH_LOG）");
@@ -285,8 +354,20 @@ void pollSerial() {
 
 void logBegin() {
 #if FEATURE_FLASH_LOG
+  // 一定要最先配置（每次開機同一個位址，D24）
   ram = static_cast<char*>(malloc(LOG_RAM_BUFFER_BYTES));
   ramCap = ram ? LOG_RAM_BUFFER_BYTES : 0;
+
+  // 上一次開機還沒寫進 Flash 的 LOG（D24）：不是開電源（RAM 內容是亂的）、而且檢查通過，才接著用
+  esp_reset_reason_t reason = esp_reset_reason();
+  size_t recovered = 0;
+  unsigned long recoveredBoot = 0;
+  if (ram && reason != ESP_RST_POWERON && keepValid()) {
+    recovered = keep.len;
+    recoveredBoot = keep.bootId;
+    ramSum = keep.sum;
+  }
+  ramLen = recovered;
 
   Preferences prefs;
   if (prefs.begin("carlog", false)) {
@@ -294,6 +375,11 @@ void logBegin() {
     prefs.putULong("boot", bootId);
     prefs.end();
   }
+  keep.magic = KEEP_MAGIC;
+  keep.bootId = bootId;
+  keep.addr = reinterpret_cast<uint32_t>(ram);
+  keep.cap = ramCap;
+  syncKeep();
 
   fsReady = LittleFS.begin(false);
   if (!fsReady) {
@@ -303,8 +389,16 @@ void logBegin() {
   if (fsReady) curSize = fileSize(LOG_PATH);
 
   logEvent("log", "開機 #%lu，重開機原因：%s；Flash LOG %s，已用 %u KB；RAM 暫存 %u B；可用記憶體 %u B", bootId,
-           resetReasonName(esp_reset_reason()), fsReady ? "正常" : "掛載失敗（只印序列埠）",
+           resetReasonName(reason), fsReady ? "正常" : "掛載失敗（只印序列埠）",
            fsReady ? (fileSize(OLD_PATH) + curSize) / 1024 : 0, ramCap, ESP.getFreeHeap());
+  if (recovered > 0) {
+    logEvent("log", "補回第 #%lu 次開機重開前還沒寫進 Flash 的 LOG：%u bytes（在上面那行開機訊息之前）", recoveredBoot,
+             recovered);
+    // 開機時車子停著、手把還沒連，馬上寫進 Flash，免得又出事
+    logFlushAll();
+  } else if (reason != ESP_RST_POWERON) {
+    logEvent("log", "上一次開機的 RAM 暫存沒有保住（或本來就是空的）");
+  }
 #else
   logEvent("log", "開機，重開機原因：%s（Flash LOG 未啟用）", resetReasonName(esp_reset_reason()));
 #endif
