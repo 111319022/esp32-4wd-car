@@ -13,6 +13,11 @@ namespace {
 RadioMode mode = RadioMode::BLUETOOTH;
 bool pressed = false;
 unsigned long pressStartMs = 0;
+// 開機後要先看到按鈕「放開」才開始算長按：按鈕接錯（接到內部常通的兩腳）時 GPIO 會一直是 LOW，
+// 不擋的話每次開機 1 秒就切換、重開機，變成一直重開
+bool armed = false;
+bool stuckLogged = false;
+unsigned long lastEdgeLogMs = 0;
 
 const char* nameOf(RadioMode m) {
   return m == RadioMode::WIFI ? "WIFI" : "BT";
@@ -79,6 +84,24 @@ void radioUpdate() {
   if (!RADIO_BUTTON_INSTALLED) return;
   unsigned long now = millis();
   bool down = digitalRead(PIN_RADIO_BUTTON) == LOW;
+  if (!armed) {
+    if (!down) {
+      armed = true;
+    } else if (!stuckLogged && now > 3000) {
+      stuckLogged = true;
+      logEvent("radio", "模式按鈕開機後一直是按下狀態：接線可能接錯（四腳按鈕請接對角的兩腳），先不理會按鈕");
+    }
+    return;
+  }
+  // 按下、放開都記 LOG（確認接線用；按鈕彈跳時 50 ms 內的變化不重複記）
+  if (down != pressed && now - lastEdgeLogMs > 50) {
+    lastEdgeLogMs = now;
+    if (down) {
+      logEvent("radio", "模式按鈕按下（按住 %lu 秒切換）", RADIO_BUTTON_HOLD_MS / 1000);
+    } else {
+      logEvent("radio", "模式按鈕放開（按了 %lu ms，不到 %lu ms 不切換）", now - pressStartMs, RADIO_BUTTON_HOLD_MS);
+    }
+  }
   if (down && !pressed) pressStartMs = now;
   pressed = down;
   if (down) {

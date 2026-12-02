@@ -292,6 +292,7 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
   - WiFi 模式：開熱點、天線固定 WiFi 優先，`gamepadSetAccepting(false)` 不搜尋、不接受手把。
   - 長按 `PIN_RADIO_BUTTON`（GPIO 23，接 GND）`RADIO_BUTTON_HOLD_MS` 1 秒 → `radioSwitchTo()`：停車、存 NVS、`logFlushAll()`、`phonePrepareRestart()`、重開機。序列埠 `radio bt`／`radio wifi` 也可以切換。
   - `RADIO_BUTTON_INSTALLED = false`（按鈕還沒裝）：一律藍牙模式，不讀按鈕、不接受切換指令。
+  - 開機後要先讀到按鈕「放開」才開始算長按：按鈕接錯（四腳按鈕接到內部常通的兩腳）時 GPIO 一直是 LOW，不擋的話每次開機 1 秒就切換、重開機；一直按著超過 3 秒會記 LOG「接線可能接錯」。按下、放開都記 `[radio]` LOG，方便確認接線。
   - 為什麼要重開機：執行中關 WiFi 會讓系統當機（D24），所以 WiFi 開了就不關；所有 `ESP.restart()` 前都要先呼叫 `phonePrepareRestart()`，拿掉 `esp_restart()` 裡的 `esp_wifi_stop`。
   - D18／D24／D29 的手機、手把互斥邏輯（只看 LOG、暫停搜尋手把、天線優先權切換）都拿掉了。
 - 手機的搖桿狀態也用 `GamepadState`，主程式的混控、防撞、自動避障、電池保護完全共用。

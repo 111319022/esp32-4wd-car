@@ -44,8 +44,8 @@ constexpr int PIN_BUZZER = 22;      // 5 V 有源蜂鳴器，經 S8050 驅動
 
 // ===== 無線模式按鈕（D30）=====
 // 藍牙（手把）和 WiFi（手機）一次只開一種；長按車上的按鈕切換（會重開機）。見 radio.h
-// 按鈕裝好之前維持 false：一律藍牙模式，WiFi 完全不開
-constexpr bool RADIO_BUTTON_INSTALLED = false;
+// false = 按鈕還沒裝：一律藍牙模式，WiFi 完全不開
+constexpr bool RADIO_BUTTON_INSTALLED = true;   // 2026-12-02 按鈕已裝（GPIO 23 ↔ GND，四腳按鈕接對角）
 constexpr int PIN_RADIO_BUTTON = 23;  // 按鈕一腳接 GPIO 23、一腳接 GND（用內建上拉，不用電阻）
 constexpr int PIN_STATUS_LED = 2;     // 板載藍色 LED：亮 = WiFi 模式、滅 = 藍牙模式、按住按鈕時快閃
 constexpr unsigned long RADIO_BUTTON_HOLD_MS = 1000;  // 要按住這麼久才切換（避免撞到東西誤觸）
