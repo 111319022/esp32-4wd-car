@@ -60,6 +60,7 @@ size_t curSize = 0;  // /log.txt 目前大小
 unsigned long droppedBytes = 0;
 bool eventPending = false;  // 暫存裡有事件（不是只有快照）：停車後要盡快寫入
 bool prevStopped = false;
+bool flashAllowed = true;  // false = 手把連著：不寫 Flash（D22）
 unsigned long stoppedSinceMs = 0;
 unsigned long lastFlushMs = 0;
 // 寫 Flash 花多久（D21 除錯用：寫 Flash 時整顆 ESP32 的快取會暫停，懷疑會讓手把資料停住）
@@ -77,8 +78,16 @@ size_t dumpSent = 0;
 void appendLine(const char* line, size_t n) {
   if (!ram) return;
   if (ramLen + n > ramCap) {
-    droppedBytes += n;  // 暫存滿了（一直沒停車又寫不進 Flash）：丟掉，之後記一筆丟了多少
-    return;
+    if (n > ramCap) {
+      droppedBytes += n;
+      return;
+    }
+    // 暫存滿了（手把連著不寫 Flash、或一直沒停車）：丟掉最舊的幾行，留下最近的（出事前那幾秒最重要）
+    size_t cut = ramLen + n - ramCap;
+    while (cut < ramLen && ram[cut - 1] != '\n') cut++;
+    memmove(ram, ram + cut, ramLen - cut);
+    ramLen -= cut;
+    droppedBytes += cut;
   }
   memcpy(ram + ramLen, line, n);
   ramLen += n;
@@ -131,7 +140,7 @@ void flushChunk(size_t maxBytes) {
 
   if (droppedBytes > 0) {
     char note[80];
-    snprintf(note, sizeof(note), "[log] RAM 暫存滿了，丟掉 %lu bytes（行駛太久沒停車）", droppedBytes);
+    snprintf(note, sizeof(note), "[log] RAM 暫存滿了，丟掉最舊的 %lu bytes（手把連太久）", droppedBytes);
     droppedBytes = 0;
     record('E', note);
     eventPending = true;
@@ -338,13 +347,15 @@ void logUpdate(bool vehicleStopped) {
   }
 
   unsigned long now = millis();
-  if (vehicleStopped && !prevStopped) stoppedSinceMs = now;
-  prevStopped = vehicleStopped;
+  // 手把連著時不寫 Flash（D22），手把斷線後也要再等 LOG_FLUSH_STOPPED_MS 才寫
+  bool canWrite = vehicleStopped && flashAllowed;
+  if (canWrite && !prevStopped) stoppedSinceMs = now;
+  prevStopped = canWrite;
   if (ramLen == 0) return;
 
-  bool stoppedLongEnough = vehicleStopped && now - stoppedSinceMs >= LOG_FLUSH_STOPPED_MS;
+  bool stoppedLongEnough = canWrite && now - stoppedSinceMs >= LOG_FLUSH_STOPPED_MS;
   bool worthWriting = eventPending || ramLen >= LOG_FLUSH_MIN_BYTES || now - lastFlushMs >= LOG_FLUSH_MAX_WAIT_MS;
-  if ((stoppedLongEnough && worthWriting) || ramLen >= LOG_FORCE_FLUSH_BYTES) {
+  if ((stoppedLongEnough && worthWriting) || (flashAllowed && ramLen >= LOG_FORCE_FLUSH_BYTES)) {
     flushChunk(LOG_FLUSH_CHUNK_BYTES);
   }
 #else
@@ -354,6 +365,14 @@ void logUpdate(bool vehicleStopped) {
 
 bool logDumping() {
   return dumping;
+}
+
+void logSetFlashAllowed(bool allowed) {
+#if FEATURE_FLASH_LOG
+  flashAllowed = allowed;
+#else
+  (void)allowed;
+#endif
 }
 
 void logFlushAll() {

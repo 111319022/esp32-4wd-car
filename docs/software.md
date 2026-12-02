@@ -94,7 +94,9 @@ Bluepad32 依 Xbox 的「按鍵位置」對應，所以 Xbox 手把的 A/B 就�
 
 Joy-Con、Switch Pro 連線時大約每秒送 60 次資料。超過 `PAD_DATA_TIMEOUT_MS`（500 ms）沒收到新資料，就當作失聯、停車（`connected = false`），LOG 記「超過 500 ms 沒有送資料」；恢復送資料後要等搖桿回中才能再開。實測遇過手把資料停了 70 秒、Bluepad32 卻沒有回報斷線，這時讀到的是最後一筆搖桿值，不停車的話車子會照最後的指令一直跑。Xbox、PS 手把可能只在按鍵變化時才送資料，所以不套用。
 
-**自動恢復（D21）**：2026-12-02 實測資料停住後不會自己恢復、Bluepad32 也一直回報已連線。所以資料停了 `PAD_STALL_DISCONNECT_MS`（1.5 秒）就主動 `disconnect()`，斷線後重新搜尋，按一下手把上的鍵就能重連；斷開後 `PAD_DISCONNECT_WAIT_MS`（3 秒）還是沒收到斷線通知（藍牙卡住），`gamepadNeedsRestart()` 變 true，主程式停車、`logFlushAll()` 把 LOG 寫進 Flash，然後 `ESP.restart()`（下次開機原因 SW）。失聯事件會附上「上次震動、上次寫 Flash 是多久以前」，用來找原因。
+**手把震動（D23）**：`GAMEPAD_RUMBLE_ENABLED` 預設 false：送震動給右 Joy-Con 後 ESP32 藍牙會卡死，所以連線時不送 0x48、`gamepadRumble()` 直接返回。手機的 `phoneRumble()` 不受影響。
+
+**自動恢復（D21）**：2026-12-02 實測資料停住後不會自己恢復、Bluepad32 也一直回報已連線。所以資料停了 `PAD_STALL_DISCONNECT_MS`（1.5 秒）就主動 `disconnect()`，斷線後重新搜尋，按一下手把上的鍵就能重連；斷開後 `PAD_DISCONNECT_WAIT_MS`（3 秒）還是沒收到斷線通知（藍牙卡住），`gamepadNeedsRestart()` 變 true，主程式停車、`logFlushAll()` 把 LOG 寫進 Flash，然後 `ESP.restart()`（下次開機原因 SW）。實測兩次斷開都沒反應，所以 `PAD_DISCONNECT_WAIT_MS` 縮短為 1 秒。失聯事件會附上「上次震動、上次寫 Flash 是多久以前」，用來找原因。
 - **連線時不要碰搖桿。** 大手把也一樣會歸零。
 
 ## 模式
@@ -240,10 +242,11 @@ GP pad=1 jl=2 jr=2 pro=0 mode=MAN auto=CRUISE T=0 S=0 zr=0 a=0 b=0 plus=0 cl=0 c
 
 寫入規則（參數在 `config.h` 的「Flash LOG」）：
 
-- 先存在 RAM 暫存（`LOG_RAM_BUFFER_BYTES` 16 KB）。車子停住 `LOG_FLUSH_STOPPED_MS`（1 秒）後，有事件、或暫存超過 512 B、或距上次寫入超過 5 秒，就分段寫進 Flash（每圈最多 `LOG_FLUSH_CHUNK_BYTES` 1 KB）。
-- 行駛中不寫（寫 Flash 會卡住數 ms～數十 ms）；暫存超過 `LOG_FORCE_FLUSH_BYTES`（14 KB，約 3～4 分鐘不停車）才強制寫。真的滿了就丟掉新的，寫入時記一筆丟了多少。
+- **手把連著時完全不寫 Flash（D22）**：主程式每圈呼叫 `logSetFlashAllowed(!gamepadPresent())`。寫 Flash 時整顆 ESP32 的快取會暫停，實測和藍牙收手把資料同時發生會讓 Joy-Con 資料停住、甚至當機。這段期間 LOG 只留在 RAM，滿了丟最舊的；手把斷線後才照下面的規則寫入。`log dump` 不受影響（會先把暫存寫進 Flash）。
+- 先存在 RAM 暫存（`LOG_RAM_BUFFER_BYTES` 32 KB）。車子停住 `LOG_FLUSH_STOPPED_MS`（1 秒）後，有事件、或暫存超過 512 B、或距上次寫入超過 5 秒，就分段寫進 Flash（每圈最多 `LOG_FLUSH_CHUNK_BYTES` 1 KB）。
+- 行駛中不寫（寫 Flash 會卡住數 ms～數十 ms）；沒有手把（手機遙控）時暫存超過 `LOG_FORCE_FLUSH_BYTES`（30 KB）才強制寫。滿了就丟掉**最舊**的幾行（留下出事前最近的紀錄），寫入時記一筆丟了多少。
 - `/log.txt` 超過 `LOG_FILE_MAX_BYTES`（128 KB）就改名成 `/log_old.txt`，舊的刪掉；最多約 256 KB，可以開車時約 1 小時。
-- 還沒寫進 Flash 的會在斷電時不見，所以**停車後等 1～2 秒再關電源**。
+- 還沒寫進 Flash 的會在斷電、當機時不見，所以**先關手把、等 2 秒再關電源**。當機（PANIC）的位置另外存在 Flash 的 core dump 分割區（0x3F0000），可以用 esptool `read_flash` 讀出來，再用 `esp-coredump` 和燒錄時的 `car_main.ino.elf` 解讀。
 
 序列埠指令（115200，Arduino IDE 序列埠監控視窗也能打，結尾要換行）：
 

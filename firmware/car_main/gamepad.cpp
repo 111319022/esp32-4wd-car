@@ -143,7 +143,7 @@ void onConnected(ControllerPtr ctl) {
   dataStalled = false;
   disconnectRequested = false;
   calibration = StickCalibration();
-  if (slot != SLOT_STANDARD) enableJoyConVibration(ctl);
+  if (GAMEPAD_RUMBLE_ENABLED && slot != SLOT_STANDARD) enableJoyConVibration(ctl);  // D23：預設不送
   // 已經有手把了，停止搜尋新手把：藍牙不用一直掃描，連線比較穩、延遲比較小
   BP32.enableNewBluetoothConnections(false);
   logEvent("gamepad", "%s 已連線：%s（model=%d）；停止搜尋其他手把。連線時先不要碰搖桿", SLOT_NAMES[slot],
@@ -386,6 +386,7 @@ unsigned long gamepadTakeUpdateCount() {
 }
 
 void gamepadRumble(int durationMs) {
+  if (!GAMEPAD_RUMBLE_ENABLED) return;  // D23：送震動給 Joy-Con 會讓藍牙卡死，先關掉
   unsigned long now = millis();
   if (now - lastRumbleMs < RUMBLE_COOLDOWN_MS) return;
   lastRumbleMs = now;

@@ -73,7 +73,7 @@ constexpr unsigned long PAD_DATA_TIMEOUT_MS = 500;
 // 回報已連線 → 整台不能控制，只能關電。資料停了這麼久還沒恢復，就主動斷開手把，讓它可以重新連線
 constexpr unsigned long PAD_STALL_DISCONNECT_MS = 1500;
 // 要求斷開後過了這麼久，Bluepad32 還是回報已連線（藍牙沒有回應）→ 把 LOG 寫進 Flash 後自動重開機（車子本來就停著）
-constexpr unsigned long PAD_DISCONNECT_WAIT_MS = 3000;
+constexpr unsigned long PAD_DISCONNECT_WAIT_MS = 1000;  // 實測兩次都斷不開，縮短讓車子早點重開機恢復
 // 連線時自動歸零：手把連上後取這段時間的平均當中心點，歸零完成前車子不會動
 constexpr unsigned long STICK_CENTER_SAMPLE_MS = 500;
 constexpr int STICK_CENTER_MAX_SPREAD = 40;   // 取樣期間變化超過這個值 → 判定搖桿在動，重新取樣
@@ -107,6 +107,10 @@ constexpr int ASSIST_BRAKE_MIN_PCT = 40;  // 估計車速低於這個 % 就不�
 constexpr unsigned long ASSIST_BRAKE_REARM_MS = 1000;
 constexpr int RUMBLE_WARN_MS = 200;
 constexpr int RUMBLE_COOLDOWN_MS = 600;  // 兩次震動之間至少間隔
+// 手把震動開關（D23）：2026-12-02 LOG 顯示送震動指令給右 Joy-Con 後，ESP32 藍牙會卡死（資料停住、斷不開，
+// 甚至當機），而且使用者回報 Joy-Con 從來沒震過 → 先關掉。false = 連線時不送「開啟震動」(0x48)，
+// 防撞、低電量也不送震動給手把（手機網頁的震動照常）。確認原因後要再試，改成 true
+constexpr bool GAMEPAD_RUMBLE_ENABLED = false;
 
 // ===== 超音波 =====
 constexpr int SONAR_INTERVAL_MS = 30;               // 輪流觸發的間隔，避免互相干擾（正前每 60 ms、左右前每 120 ms 更新一次）
@@ -173,14 +177,14 @@ constexpr unsigned long DEBUG_STREAM_MS = 100;  // DEBUG_STREAM：給 tools/game
 
 // ===== Flash LOG（FEATURE_FLASH_LOG，見 logger.h）=====
 // 寫 Flash 會讓程式卡住數 ms～數十 ms，所以先存在 RAM，停車時才寫進 Flash
-constexpr size_t LOG_RAM_BUFFER_BYTES = 16384;      // RAM 暫存區大小（約可撐 3～4 分鐘不停車的行駛）
+constexpr size_t LOG_RAM_BUFFER_BYTES = 32768;      // RAM 暫存區大小：手把連著時不寫 Flash（D22），約可留最近 2～3 分鐘，滿了丟最舊的
 constexpr size_t LOG_FILE_MAX_BYTES = 131072;       // 單一檔案上限（128 KB）；超過就換新檔，只保留前一個檔案
 constexpr unsigned long LOG_FLUSH_STOPPED_MS = 1000;  // 車子停住這麼久之後，把 RAM 暫存寫進 Flash
 constexpr size_t LOG_FLUSH_MIN_BYTES = 512;            // 停車時：有事件、或暫存超過這麼多、
 constexpr unsigned long LOG_FLUSH_MAX_WAIT_MS = 5000;  //         或距離上次寫入超過這麼久，才寫（避免一直小量寫 Flash）
 constexpr unsigned long LOG_SNAPSHOT_DRIVE_MS = 1000; // 手把可以開車時，每隔多久記一行狀態快照
 constexpr unsigned long LOG_SNAPSHOT_IDLE_MS = 10000; // 沒有手把（車子不能開）時的快照間隔
-constexpr size_t LOG_FORCE_FLUSH_BYTES = 14336;     // 行駛中暫存超過這麼多也要寫入（會短暫卡住，一次最多寫 LOG_FLUSH_CHUNK_BYTES）
+constexpr size_t LOG_FORCE_FLUSH_BYTES = 30720;     // 沒手把（手機遙控）行駛中暫存超過這麼多也要寫入（會短暫卡住，一次最多寫 LOG_FLUSH_CHUNK_BYTES）
 constexpr size_t LOG_FLUSH_CHUNK_BYTES = 1024;
 
 // ===== 手機遙控（FEATURE_PHONE，見 phone.h）=====

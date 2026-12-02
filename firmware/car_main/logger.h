@@ -4,6 +4,7 @@
 //   E = 事件（也會印到序列埠）、S = 狀態快照（只存 LOG，不印）
 // - 寫 Flash 會讓程式卡住數 ms～數十 ms，所以先存在 RAM，等車子停住 LOG_FLUSH_STOPPED_MS 才寫入；
 //   行駛中暫存快滿（LOG_FORCE_FLUSH_BYTES）才分段寫入。斷電前還沒寫入的那幾秒會不見。
+// - 手把連著時完全不寫 Flash（D22，logSetFlashAllowed）：要保留這次的 LOG，先關手把（斷線）再關電源。
 // - 兩個檔案輪流用：/log.txt 超過 LOG_FILE_MAX_BYTES 就改名成 /log_old.txt（舊的刪掉），再開新檔
 //
 // 序列埠指令（115200，結尾換行；tools/gamepad_monitor.html 的按鈕就是送這些）：
@@ -29,6 +30,11 @@ void logUpdate(bool vehicleStopped);
 
 // 正在把 LOG 送到電腦：主程式要停車，並暫停其他序列埠輸出（不然會混進 LOG 裡）
 bool logDumping();
+
+// 可不可以寫 Flash（D22）：手把連著時設成 false。寫 Flash 時整顆 ESP32 的快取會暫停，
+// 實測和藍牙收手把資料同時發生會讓 Joy-Con 資料停住，甚至當機（PANIC）。不能寫時 LOG 留在 RAM，
+// 滿了就丟最舊的；手把斷線、車子停住 LOG_FLUSH_STOPPED_MS 後才寫進 Flash。log dump 不受影響
+void logSetFlashAllowed(bool allowed);
 
 // 把 RAM 暫存全部寫進 Flash（會卡住數十～數百 ms）：只在重開機前、車子已經停住時用
 void logFlushAll();

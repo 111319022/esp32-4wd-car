@@ -224,6 +224,8 @@ void loop() {
   // 手把和手機互斥（D18）：手把在線 → 關 WiFi（或手機只能看 LOG）；
   // 手機連在熱點上 → 暫停搜尋手把（藍牙搜尋會佔用天線，網頁會打不開）
   phoneSetGamepadPresent(gamepadPresent());
+  // 手把連著時不寫 Flash LOG（D22）：寫 Flash 會讓藍牙收資料出問題（Joy-Con 卡住、當機）
+  logSetFlashAllowed(!gamepadPresent());
   phoneUpdate();
   bool phoneUsingRadio = phoneControlling() || phoneHasStation();
   gamepadSetAccepting(!phoneUsingRadio);
