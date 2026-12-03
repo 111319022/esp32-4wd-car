@@ -37,6 +37,12 @@ const char* phoneStatusName();
 // 從上次呼叫到現在，手機送來幾次搖桿值（給 LOG 算每秒更新次數）
 unsigned long phoneTakeUpdateCount();
 
+// 這段時間（上次呼叫以來）兩筆手機搖桿值之間最久隔幾 ms，呼叫後歸零（快照 pg=，D35；正常約 50～100）
+unsigned long phoneTakeMaxGapMs();
+
+// 手機在熱點上的訊號強度 dBm（0 = 沒有手機或藍牙模式）。快照 rs=（D38）：比較殼蓋著／打開、ESP32 擺放
+int phoneRssi();
+
 // 讓手機震動（Android 才會震；iPhone 只有畫面閃紅框）；內建冷卻時間 RUMBLE_COOLDOWN_MS
 void phoneRumble(int durationMs);
 

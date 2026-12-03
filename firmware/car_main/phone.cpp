@@ -32,6 +32,9 @@
 //   s <JSON>   車子狀態，每 PHONE_STATUS_MS 一次
 //   v <ms>     震動
 //   i <訊息>   提示訊息（例如「手機網路太慢，漏掉 LOG」）
+//   a          收到搖桿值的回應（D35，網頁不用處理）：讓 TCP 的 ACK 立刻送回手機。
+//              不回的話 ESP32 的 lwip 會把 ACK 延後最多 250 ms，iPhone（Nagle）在收到 ACK 前會把後面的
+//              搖桿值憋著不送 → 指令一陣一陣到、常常超過失聯門檻
 
 namespace {
 
@@ -64,6 +67,8 @@ bool waitNeutral = false;  // 開始遙控或失聯恢復後，要先收到搖�
 bool stalled = false;      // 遙控中超過 PHONE_CONTROL_TIMEOUT_MS 沒收到搖桿值
 unsigned long lastCtrlMs = 0;
 unsigned long ctrlCount = 0;
+unsigned long maxCtrlGapMs = 0;  // 這段時間兩筆搖桿值之間最久隔多久（快照 pg=，D35）
+bool ackPending = false;          // 收到搖桿值，要回一個「a」讓 ACK 立刻送出（D35）
 int cmdThrottle = 0;
 int cmdSteer = 0;
 bool cmdBoost = false;
@@ -236,8 +241,11 @@ void dropClient(const char* why) {
 
 void onControl(int throttle, int steer, bool boost, bool horn) {
   unsigned long now = millis();
+  unsigned long gap = now - lastCtrlMs;
+  if (controlling && gap > maxCtrlGapMs) maxCtrlGapMs = gap;
   ctrlCount++;
   lastCtrlMs = now;
+  ackPending = true;
   cmdThrottle = constrain(throttle, -512, 512);
   cmdSteer = constrain(steer, -512, 512);
   cmdBoost = boost;
@@ -250,8 +258,13 @@ void onControl(int throttle, int steer, bool boost, bool horn) {
   }
   if (stalled) {
     stalled = false;
-    waitNeutral = true;
-    logEvent("phone", "手機恢復送指令；搖桿放開（回中）後才能繼續開");
+    if (gap < PHONE_RESUME_NO_CENTER_MS) {
+      // D35：只是 WiFi 卡一下（手指還在搖桿上），直接接著開；以前一律要回中，每卡一次就要放開搖桿重來
+      logEvent("phone", "手機恢復送指令（中斷 %lu ms），直接接著開", gap);
+    } else {
+      waitNeutral = true;
+      logEvent("phone", "手機恢復送指令（中斷 %lu ms）；搖桿放開（回中）後才能繼續開", gap);
+    }
   }
   if (waitNeutral && cmdThrottle == 0 && cmdSteer == 0) {
     waitNeutral = false;
@@ -736,6 +749,13 @@ void phoneUpdate() {
       txDropped = 0;
       queueMessage('i', note);
     }
+    // D35：收到搖桿值就回一個最小的訊框，ACK 跟著它立刻送出（見檔案開頭的「a」）。
+    // tx 裡已經有東西要送的話，那些資料本身就會帶 ACK，不用再加
+    if (ackPending && conn == Conn::OPEN && txLen == 0) {
+      static const uint8_t ACK_FRAME[] = {0x81, 0x01, 'a'};
+      queueRaw(ACK_FRAME, sizeof(ACK_FRAME));
+    }
+    ackPending = false;
     pumpTx();
   }
 
@@ -782,6 +802,21 @@ unsigned long phoneTakeUpdateCount() {
   return n;
 }
 
+int phoneRssi() {
+  if (!wifiOn || stationCount == 0) return 0;
+  wifi_sta_list_t list;
+  if (esp_wifi_ap_get_sta_list(&list) != ESP_OK || list.num == 0) return 0;
+  return list.sta[list.num - 1].rssi;
+}
+
+unsigned long phoneTakeMaxGapMs() {
+  unsigned long g = maxCtrlGapMs;
+  // 失聯中（還沒收到下一筆）也要算進去
+  if (controlling && stalled) g = max(g, millis() - lastCtrlMs);
+  maxCtrlGapMs = 0;
+  return g;
+}
+
 void phoneRumble(int durationMs) {
   if (conn != Conn::OPEN || !controlling) return;
   unsigned long now = millis();
@@ -823,6 +858,12 @@ const char* phoneStatusName() {
   return "off";
 }
 unsigned long phoneTakeUpdateCount() {
+  return 0;
+}
+unsigned long phoneTakeMaxGapMs() {
+  return 0;
+}
+int phoneRssi() {
   return 0;
 }
 void phoneRumble(int) {}

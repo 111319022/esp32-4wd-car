@@ -67,6 +67,11 @@ bool sonarUpdate() {
   orderIndex = (orderIndex + 1) % kOrderCount;
 
   int cm = measureCm(i);
+  if (cm >= 0 && cm < SONAR_MIN_VALID_CM) {
+    // D36：比 HC-SR04 最短距離還短的回波 = 雜訊（馬達轉動時常出現 0 cm），不採用，當作沒收到回波
+    ghosts[i]++;
+    cm = -1;
+  }
   if (cm >= 0) {
     lastEchoMs = now;
     // 假回音確認（D20，只用在左前、右前）：2026-12-01 第二次 LOG，沒固定的超音波常單獨一顆讀到 9～13 cm、

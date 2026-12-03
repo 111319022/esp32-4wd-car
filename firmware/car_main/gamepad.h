@@ -44,6 +44,10 @@ bool gamepadPresent();
 // 要不要接受手把連線：WiFi 模式（D30）設成 false（停止搜尋，連上的手把會被斷開）
 void gamepadSetAccepting(bool accept);
 
+// WiFi 模式（D39）：等藍牙初始化完成就把藍牙控制器整個關掉（config.h 的 WIFI_MODE_BLUETOOTH_OFF）。
+// 關了就不能再用手把，要切回藍牙模式（會重開機）
+void gamepadBluetoothOff();
+
 // 每次 loop 呼叫一次
 void gamepadUpdate();
 

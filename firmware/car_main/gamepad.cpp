@@ -9,6 +9,7 @@
 // Bluepad32 內部介面（C 語言），只用來補送 Joy-Con 的「開啟震動」指令，見 enableJoyConVibration()
 extern "C" {
 #include <btstack_run_loop.h>
+#include <hci.h>
 #include <uni_hid_device.h>
 // Bluepad32 現在有沒有在搜尋新手把（WiFi 模式用來確認藍牙真的安靜，D33）
 bool uni_bt_enable_new_connections_is_enabled(void);
@@ -50,8 +51,18 @@ unsigned long lastRumbleMs = 0;
 unsigned long updateCount = 0;
 // 連上（歸零完成）後要等搖桿回到中間才能開，避免連線瞬間搖桿剛好被推著就暴衝
 bool waitNeutral = false;
+bool resumedFromStall = false;  // 剛從「資料停住」恢復（D37：短暫停住恢復後不用回中）
 bool prevReady = false;
 bool accepting = true;  // false = WiFi 模式，不接受手把（D30）
+// D39：WiFi 模式關掉藍牙控制器
+bool btOffWanted = false;
+bool btOffSent = false;
+bool btOffChecked = false;
+unsigned long btOffSentMs = 0;
+btstack_context_callback_registration_t btOffJob;
+void btOffOnBtThread(void*) {
+  hci_power_control(HCI_POWER_OFF);  // ESP32 版 BTstack 關閉時會呼叫 esp_bt_controller_disable()
+}
 unsigned long lastScanCheckMs = 0;  // WiFi 模式：上次確認藍牙沒在搜尋的時間（D33）
 
 bool isUsable(ControllerPtr ctl) {
@@ -286,7 +297,31 @@ void gamepadUpdate() {
 
   // WiFi 模式（D33）：藍牙搜尋會搶天線，手機會連不上熱點、網頁載不完。
   // 每 GAMEPAD_SCAN_CHECK_MS 確認一次 Bluepad32 真的沒在搜尋；有的話記 LOG、再關一次
-  if (!accepting && !active && millis() - lastScanCheckMs >= GAMEPAD_SCAN_CHECK_MS) {
+  // D39：WiFi 模式等藍牙初始化好就整個關掉，之後不再碰藍牙
+  if (btOffWanted) {
+    unsigned long t = millis();
+    if (!btOffSent && t >= GAMEPAD_BT_OFF_DELAY_MS && hci_get_state() == HCI_STATE_WORKING) {
+      btOffSent = true;
+      btOffSentMs = t;
+      btOffJob.callback = &btOffOnBtThread;
+      btOffJob.context = nullptr;
+      btstack_run_loop_execute_on_main_thread(&btOffJob);
+    }
+    // 關閉要先斷開正在連的手把（狀態 3 = HALTING），可能要好幾秒（2026-12-03 #180：1 秒時還在 HALTING）
+    if (btOffSent && !btOffChecked && hci_get_state() == HCI_STATE_OFF) {
+      btOffChecked = true;
+      logEvent("gamepad", "WiFi 模式：藍牙控制器已關閉（花 %lu ms），天線全部給 WiFi", t - btOffSentMs);
+    }
+    if (btOffSent && !btOffChecked && t - btOffSentMs >= 10000) {
+      btOffChecked = true;
+      logEvent("gamepad", "WiFi 模式：藍牙控制器 10 秒都沒關成（狀態 %d），WiFi 可能還是會被藍牙搶天線", (int)hci_get_state());
+    }
+    if (!btOffSent && !btOffChecked && t > 10000) {
+      btOffChecked = true;
+      logEvent("gamepad", "WiFi 模式：藍牙 10 秒都沒初始化完成（狀態 %d），沒有關藍牙", (int)hci_get_state());
+    }
+  }
+  if (!btOffWanted && !accepting && !active && millis() - lastScanCheckMs >= GAMEPAD_SCAN_CHECK_MS) {
     lastScanCheckMs = millis();
     if (uni_bt_enable_new_connections_is_enabled()) {
       logEvent("gamepad", "WiFi 模式但藍牙還在搜尋手把（會搶天線）：再關一次");
@@ -301,6 +336,7 @@ void gamepadUpdate() {
     lastDataMs = now;
     if (dataStalled) {
       dataStalled = false;
+      resumedFromStall = true;
       logEvent("gamepad", "%s 恢復送資料", SLOT_NAMES[activeSlot]);
     }
   }
@@ -343,9 +379,16 @@ void gamepadUpdate() {
   }
 
   if (ready && !prevReady) {
-    waitNeutral = true;
-    logEvent("gamepad", "使用 %s；放開搖桿（回到中間）後就能開車", SLOT_NAMES[activeSlot]);
+    if (resumedFromStall) {
+      // D37：資料只停了一下（PAD_STALL_DISCONNECT_MS 內就恢復，手指還在搖桿上）→ 直接接著開。
+      // 以前一律要回中：右 Joy-Con 連線差時每卡一次就要放開搖桿，開起來一頓一頓
+      logEvent("gamepad", "%s 短暫停住後恢復，直接接著開", SLOT_NAMES[activeSlot]);
+    } else {
+      waitNeutral = true;
+      logEvent("gamepad", "使用 %s；放開搖桿（回到中間）後就能開車", SLOT_NAMES[activeSlot]);
+    }
   }
+  resumedFromStall = false;
   if (!ready) waitNeutral = false;
   prevReady = ready;
   if (waitNeutral && next.throttle == 0 && next.steer == 0) {
@@ -382,6 +425,11 @@ void gamepadSetAccepting(bool accept) {
   accepting = accept;
   logEvent("gamepad", accept ? "開始搜尋手把" : "不搜尋手把（WiFi 模式）");
   if (!active) BP32.enableNewBluetoothConnections(accept);  // 有手把時本來就停止搜尋，斷線時再依 accepting 決定
+}
+
+void gamepadBluetoothOff() {
+  if (!WIFI_MODE_BLUETOOTH_OFF) return;
+  btOffWanted = true;
 }
 
 GamepadSlotStatus gamepadSlotStatus(GamepadSlotId slotId) {

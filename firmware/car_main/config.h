@@ -105,6 +105,12 @@ constexpr unsigned long PAD_STALL_DISCONNECT_MS = 1500;
 constexpr unsigned long PAD_DISCONNECT_WAIT_MS = 1000;  // 實測兩次都斷不開，縮短讓車子早點重開機恢復
 // WiFi 模式（D33）：每隔這麼久確認一次藍牙沒在搜尋手把（搜尋會搶天線，手機連不上熱點、網頁載不完）
 constexpr unsigned long GAMEPAD_SCAN_CHECK_MS = 2000;
+// D39：WiFi 模式把藍牙控制器整個關掉（BTstack hci_power_control(OFF) → esp_bt_controller_disable）。
+// 只是「不搜尋」的話藍牙控制器還開著，和 WiFi 共用天線輪流用（共存），2026-12-03 #171 手機訊號 -45 dBm
+// 指令還是常常晚 1～4.6 秒到。開機後等藍牙初始化完成（最多等 GAMEPAD_BT_OFF_DELAY_MS 之後）再關。
+// 改回 false：WiFi 模式藍牙維持開著（D33 以前的做法）
+constexpr bool WIFI_MODE_BLUETOOTH_OFF = true;
+constexpr unsigned long GAMEPAD_BT_OFF_DELAY_MS = 2000;
 // 連線時自動歸零：手把連上後取這段時間的平均當中心點，歸零完成前車子不會動
 constexpr unsigned long STICK_CENTER_SAMPLE_MS = 500;
 constexpr int STICK_CENTER_MAX_SPREAD = 40;   // 取樣期間變化超過這個值 → 判定搖桿在動，重新取樣
@@ -170,6 +176,9 @@ constexpr int UTURN_STEER_PICK_PCT = 20;         // 按下時搖桿往左／右�
 constexpr int SONAR_INTERVAL_MS = 30;               // 輪流觸發的間隔，避免互相干擾（正前每 60 ms、左右前每 120 ms 更新一次）
 constexpr unsigned long SONAR_TIMEOUT_US = 20000;   // 約 3.4 m，超過視為沒有障礙物
 constexpr int SONAR_MAX_CM = 300;                   // 沒收到回波時回報的距離
+// D36：HC-SR04 最近只量得到 2 cm（回波 116 µs）。比這更短的回波是雜訊（2026-12-03 LOG：右前在空地上讀到 0 cm、
+// 防撞「禁止前進」17 次裡 10 次是右前 0 cm，車子開一開就被擋），當作沒收到回波（會套用漏回音保持）、算進 gh
+constexpr int SONAR_MIN_VALID_CM = 2;
 // 漏回音保持：2026-12-01 LOG 顯示車子斜著靠近牆、柱子時常常收不到回音（例如 正前 300 → 半秒後 17 cm），
 // 以前當作「前面很空」照衝。現在沒收到回波時，若這顆在 SONAR_DROPOUT_HOLD_MS 內量到過小於 SONAR_HOLD_MAX_CM 的東西，
 // 就沿用那個距離。調太長 → 轉開之後要多等一下才會恢復直行
@@ -241,12 +250,15 @@ constexpr float POWER_SAG_V = 6.9f;
 constexpr float POWER_SAG_RELEASE_V = 7.1f;
 constexpr float POWER_SAG_STEP = 0.2f;       // 每次低於門檻，PWM 比例再減這麼多（2 ms 一次，約 8 ms 壓到最低）
 constexpr float POWER_SAG_MIN_SCALE = 0.25f; // 最多壓到原本 PWM 的 25%
-constexpr float POWER_SAG_RECOVER_PER_S = 1.0f;
+// D40：1.0 → 4.0（壓到 25% 後約 0.2 秒恢復，原本要 0.75 秒，壓一下就整台鈍掉）。ESP32 改行動電源獨立供電後，電池掉電不會再讓 ESP32 重開機
+constexpr float POWER_SAG_RECOVER_PER_S = 4.0f;
 // 軟啟動：馬達輸出每秒最多增加這麼多 %（0 → 85% 約 0.3 秒）；減速、停車照樣立刻生效
-constexpr int MOTOR_RAMP_UP_PCT_PER_S = 300;
+// D40：300 → 800（0 → 85% 約 0.1 秒）。使用者：轉彎延遲太大很難操控；原本 0.3 秒是為了防 ESP32 BROWNOUT（當時 ESP32 吃 L298N 的 5V）
+constexpr int MOTOR_RAMP_UP_PCT_PER_S = 800;
 // 反轉（前進 ↔ 後退）時先停這麼久再往反方向加速：馬達還在轉時直接反轉，電流比卡住還大
 // 2026-12-02 #100：前進中直接拉倒退＋轉彎掉到 6.15 V → 80 ms 加長到 200 ms，讓馬達先慢下來
-constexpr unsigned long MOTOR_REVERSE_PAUSE_MS = 200;
+// D40：200 → 60。原地轉、左右換邊時一側要反轉，200 ms＋軟啟動 0.3 秒 ≈ 0.5 秒才轉得起來。電池掉電由上面的供電保護處理
+constexpr unsigned long MOTOR_REVERSE_PAUSE_MS = 60;
 // 頂住障礙物（任一顆超音波小於 ASSIST_NEAR_CM）時，手動模式的原地轉／後退輸出最多 ASSIST_NEAR_CAP_PCT
 constexpr int ASSIST_NEAR_CM = 10;
 constexpr int ASSIST_NEAR_CAP_PCT = 50;
@@ -279,7 +291,10 @@ constexpr int PHONE_WS_PORT = 81;  // 網頁在 80 埠，即時資料（WebSocke
 // 手機遙控中每 PHONE_CONTROL_INTERVAL_MS 送一次搖桿值；超過 PHONE_CONTROL_TIMEOUT_MS 沒收到就停車
 // （手機鎖螢幕、切到別的 App、走出 WiFi 範圍都會觸發）
 constexpr unsigned long PHONE_CONTROL_INTERVAL_MS = 50;
-constexpr unsigned long PHONE_CONTROL_TIMEOUT_MS = 300;
+// D35：300 → 500 ms（和 Joy-Con 的 PAD_DATA_TIMEOUT_MS 一樣）。WiFi 偶爾晚到 300 多 ms 是常態，300 ms 太容易誤判
+constexpr unsigned long PHONE_CONTROL_TIMEOUT_MS = 500;
+// D35：失聯不到這麼久就恢復（WiFi 卡一下）→ 直接接著開，不用先放開搖桿回中；超過才要回中
+constexpr unsigned long PHONE_RESUME_NO_CENTER_MS = 1500;
 // 手機超過這麼久完全沒送任何訊息（網頁沒在遙控時每秒也會送一次心跳）就斷開連線，
 // 讓手把可以重新連線
 constexpr unsigned long PHONE_CLIENT_TIMEOUT_MS = 5000;

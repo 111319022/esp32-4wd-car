@@ -116,6 +116,7 @@ void setup() {
   gamepadBegin();
   if (radioMode() == RadioMode::WIFI) {
     gamepadSetAccepting(false);  // WiFi 模式：不搜尋、不接受手把
+    gamepadBluetoothOff();       // D39：再把藍牙控制器整個關掉，天線全給 WiFi
     phoneBegin();                // 開 WiFi 熱點
   }
   logSetCommandHandler(&handleCommand);  // 序列埠「uturn <ms>」「radio bt|wifi」
@@ -354,6 +355,8 @@ void logSnapshotIfDue(const GamepadState& gp, int leftCm, int centerCm, int righ
   // rb = 這段時間送了幾次震動給手把；fw = 這段時間單次寫 Flash 最久幾 ms（D21：找手把資料停住的原因）
   // ut = 快速掉頭的階段（-／SETTLE／BACKUP／SPIN／FINISH，D27）
   // jb = 手把電量 %（-1 = 沒手把或不知道，D28）
+  // pg = 這段時間手機兩筆搖桿值之間最久隔幾 ms（D35；正常 50～100，> PHONE_CONTROL_TIMEOUT_MS 就會失聯停車；只在手機遙控時有意義）
+  // rs = 手機在熱點上的訊號 dBm（D38；WiFi 模式才有，0 = 沒手機）：> -50 很好、-50～-65 普通、< -70 容易斷
   // vmin = 這段時間電池最低瞬間電壓（每 2 ms 量一次；0 = 沒接電池）；pw = 馬達 PWM 最低被壓到幾 %（D26 供電保護）
   BatteryPowerStats power = batteryTakePowerStats();
   if (power.sagEpisodes != lastSagEpisodes) {
@@ -364,14 +367,15 @@ void logSnapshotIfDue(const GamepadState& gp, int leftCm, int centerCm, int righ
   unsigned long padCount = gamepadTakeUpdateCount();
   unsigned long phoneCount = phoneTakeUpdateCount();
   unsigned long hz = (gamepadPresent() ? padCount : phoneCount) * 1000 / max(elapsed, 1UL);
-  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu ph=%s ne=%lu/%lu/%lu gh=%lu/%lu/%lu esc=%lu rb=%lu fw=%lu vmin=%.2f pw=%d ut=%s jb=%d hl=%d",
+  logSnapshot("pad=%d c=%s m=%s a=%s T=%d S=%d zr=%d o=%d/%d d=%d/%d/%d b=%.2f hz=%lu lp=%lu ph=%s ne=%lu/%lu/%lu gh=%lu/%lu/%lu esc=%lu rb=%lu fw=%lu vmin=%.2f pw=%d ut=%s jb=%d hl=%d pg=%lu rs=%d",
               gp.connected,
               inputName(), mode == DriveMode::AUTO ? "AUTO" : "MAN", autopilotStateName(), gp.throttle, gp.steer,
               gp.boost, leftPct, rightPct, leftCm, centerCm, rightCm, batteryVolts(), hz, maxLoopUs / 1000,
               phoneStatusName(), sonarTakeDropouts(SONAR_LEFT), sonarTakeDropouts(SONAR_CENTER),
               sonarTakeDropouts(SONAR_RIGHT), sonarTakeGhosts(SONAR_LEFT), sonarTakeGhosts(SONAR_CENTER),
               sonarTakeGhosts(SONAR_RIGHT), autopilotEscapeCount(), gamepadTakeRumbleCount(), logTakeMaxFlashWriteMs(),
-              power.minVolts, power.minScalePct, uturnPhaseName(), gamepadBatteryPct(), extrasHeadlightOn());
+              power.minVolts, power.minScalePct, uturnPhaseName(), gamepadBatteryPct(), extrasHeadlightOn(),
+              phoneTakeMaxGapMs(), phoneRssi());
   maxLoopUs = 0;
 }
 
@@ -403,8 +407,10 @@ void loop() {
     ESP.restart();
   }
   radioUpdate();  // 長按模式按鈕 → 切換藍牙／WiFi 並重開機（D30）
-  // 手把連著時不寫 Flash LOG（D22）：寫 Flash 會讓藍牙收資料出問題（Joy-Con 卡住、當機）
-  logSetFlashAllowed(!gamepadPresent());
+  // 手把連著時不寫 Flash LOG（D22）：寫 Flash 會讓藍牙收資料出問題（Joy-Con 卡住、當機）。
+  // 手機遙控中也不寫（D35）：寫一次卡 70～260 ms，期間 WiFi 也收不到手機的指令 → 失聯停車；
+  // 手機遙控時即時 LOG 本來就在手機網頁上，可以從網頁下載
+  logSetFlashAllowed(!gamepadPresent() && !phoneControlling());
   phoneUpdate();  // 藍牙模式沒開 WiFi，什麼都不做
   sonarUpdate();
   batteryUpdate();
