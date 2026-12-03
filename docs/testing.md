@@ -106,6 +106,9 @@
 | 2026-12-01 | 自動避障、防撞輔助一整組（見 decisions.md D19） | `AUTO_EMERGENCY_CM` 10→12、`AUTO_FRONT_CM` 30→35、`AUTO_SIDE_CM` 20→35、`AUTO_CRUISE_PCT` 50→45（模擬比較 45／55／65）；新增 `ASSIST_SLOW_CM` 70、`ASSIST_SIDE_STOP_CM` 15、`ASSIST_BRAKE_MS` 150、`SONAR_DROPOUT_HOLD_MS` 400 | 實測撞柱子、手動不煞車；數值用 `tools/autopilot_sim` 模擬挑的，實車待驗證 | 徐丞睿 |
 | 2026-12-01 | 手動防撞、假回音、行為記憶（見 decisions.md D20） | `ASSIST_STOP_CM` 固定 25 → 依車速 12～25（新增 `ASSIST_STOP_MIN_CM` 12）、`ASSIST_SLOW_CM` 70→45、`ASSIST_SLOW_MIN_PCT` 35→30、`ASSIST_SIDE_STOP_CM` 15 → 依車速 10～20；新增 `SONAR_JUMP_CM` 25、`AUTO_LOOP_TURNS` 5 | D19 實測路中誤停、自動在附近繞；模擬挑的，實車待驗證 | 徐丞睿 |
 | 2026-12-01 | D20 修正（見 decisions.md D20 最後） | `ASSIST_STOP_CM` 25→30、`ASSIST_SLOW_CM` 45→60、`ASSIST_BRAKE_MIN_PCT` 30→40；新增 `ASSIST_BRAKE_REARM_MS` 1000、`ASSIST_PENDING_CAP_PCT` 40、`SONAR_CONFIRM_WINDOW_MS` 400；假回音確認只用在左右前 | D20 第一版手動撞上、BROWNOUT | 徐丞睿 |
+| 2026-12-03 | 手機遙控（見 decisions.md D35） | `PHONE_CONTROL_TIMEOUT_MS` 300→500；新增 `PHONE_RESUME_NO_CENTER_MS` 1500 | 手機一卡一卡、失聯 75 次；1.5 秒內恢復不用回中 | 徐丞睿 |
+| 2026-12-03 | 超音波雜訊（D36）、WiFi 模式關藍牙（D39） | 新增 `SONAR_MIN_VALID_CM` 2、`WIFI_MODE_BLUETOOTH_OFF` true、`GAMEPAD_BT_OFF_DELAY_MS` 2000 | 右前 0 cm 在空地上擋車；WiFi 模式藍牙控制器搶天線 | 徐丞睿 |
+| 2026-12-03 | 轉彎反應（D40） | `MOTOR_RAMP_UP_PCT_PER_S` 300→800、`MOTOR_REVERSE_PAUSE_MS` 200→60、`POWER_SAG_RECOVER_PER_S` 1.0→4.0 | 推搖桿約 0.5 秒才轉得起來；ESP32 已改行動電源供電，可以放寬。實車待驗證 | 徐丞睿 |
 
 ### 問題紀錄
 
@@ -142,3 +145,8 @@
 | 2026-12-02 | D30 按鈕安裝後實測 | 四腳按鈕接對角（GPIO 23、GND）；第一次按沒切換（#116，可能按不到 1 秒），加了按下／放開 LOG 後再按：「按下」→ 1 秒後「切換到 WIFI 模式」→ 重開機（SW）#118，WiFi 熱點開啟；再長按 → 切回 BT、重開機（SW，WiFi 開著時重開也沒當機）#119 | 兩個方向都切換成功；手機遙控、Joy-Con 待實測 | 徐丞睿 |
 | 2026-12-02 | D30 WiFi 模式：網頁打不開 | 訊號 −21～−48 dBm、有收到網頁請求，但網頁每次只送出 5886／12559 bytes 就卡住；test_wifi（藍牙開著）12 KB 95 ms 送完；car_main 關掉寫 Flash／電池取樣／超音波一樣卡；`heap` 只剩 30 KB（內部 DRAM 14 KB）。另抓到一次藍牙控制器 PANIC（`rwbt.c` 393，寫 Flash 時） | WiFi 模式 LOG 暫存 32 → 8 KB、網頁一次送一條（D33）：heap 55 KB，iPhone 打開網頁、WebSocket 連上。手機遙控、PANIC 原因待查 | 徐丞睿 |
 | 2026-12-02 | D34 車燈 | 8 mm 黃光 LED：大燈 ×2（GPIO 19、S8050、各 220Ω）、倒車燈 ×1（GPIO 21、150Ω）。第一版大燈一開就熄：LOG 顯示手機每 0.5～2 秒失聯一次，斷線時把大燈關掉 → 改成斷線維持原狀（#146） | 手機「大燈」開關正常、不再熄；倒車燈往後走自動亮，正常。手把 B 開大燈待測 | 徐丞睿 |
+| 2026-12-03 | WiFi 模式手機遙控一卡一卡，開一下就說斷線 | #158：170 秒失聯 75 次，但 `hz` 仍約 20 → 指令一陣一陣晚到（iPhone Nagle＋ESP32 延遲 ACK）；停車就寫 Flash 也會卡。D35 後仍卡：#171 訊號 −45 dBm 還是晚 0.6～4.6 秒 → WiFi 模式藍牙控制器一直開著搶天線 | 每筆指令回 `a`、失聯門檻 500 ms、短暫中斷不用回中、遙控中不寫 Flash（D35）；WiFi 模式關掉藍牙控制器（D39）。**#180 實測順多了：`pg` 60～127 ms、零失聯** | 徐丞睿 |
+| 2026-12-03 | 空地上防撞一直「禁止前進」 | 17 次有 10 次是右前 0 cm（HC-SR04 量不到 2 cm 以內，是雜訊） | 小於 2 cm 當沒收到回波（D36） | 徐丞睿 |
+| 2026-12-03 | 手把移動、轉彎延遲，很難操控 | ESP32 沒忙不過來（`lp` 21～23 ms）。右 Joy-Con 連線差（`hz` 平均 24、停著也低），左 Joy-Con 平均 35 比較好；另外反轉先停 200 ms＋軟啟動 300%/s，推搖桿約 0.5 秒才轉得起來 | 短暫停住恢復不用回中（D37）、快照加 `rs=`（D38）、放寬軟啟動與反轉停頓（D40）。建議用左 Joy-Con；實車待驗證 | 徐丞睿 |
+| 2026-12-03 | 正前超音波一直 300（每次都沒回音） | #158～#187 正前每秒漏回音 17 次 = 完全沒作用；查到是**正前模組的 VCC 線斷了** | 接回 5V，序列埠確認正前讀到 24～42 cm（偶爾 300 是正常漏回音，有漏回音保持） | 徐丞睿 |
+| 2026-12-03 | 正前 VCC 斷線時撞到東西，整台當機 | #188 開機原因 **BROWNOUT**（不是程式當機）；手把連著時 LOG 只在 RAM，撞的經過沒保住。只插 USB、電池開關沒開時三顆超音波照樣有讀值 → 超音波 5V 和 ESP32 同一路（行動電源／USB）。推測懸空的 5V 線撞到時碰到 GND，把這路 5V 短路 | VCC 接好、包好。之後撞到還會 BROWNOUT → 查行動電源的 USB 線有沒有被撞鬆 | 徐丞睿 |
